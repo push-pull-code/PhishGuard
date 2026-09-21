@@ -35,6 +35,7 @@ load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
 
 from routes import health, scan  # noqa: E402
 from services.cache import InFlightRegistry, LatencyRecorder, LRUCache  # noqa: E402
+from services.scanner import DEFAULT_THRESHOLD  # noqa: E402
 from services.threat_intel import close_client  # noqa: E402
 
 logging.basicConfig(
@@ -73,10 +74,18 @@ async def lifespan(app: FastAPI):
 
     if os.path.isfile(FEATURES_PATH):
         with open(FEATURES_PATH, encoding="utf-8") as fh:
-            app.state.feature_order = json.load(fh).get("features", [])
-        logger.info("Feature order loaded (%d features)", len(app.state.feature_order))
+            contract = json.load(fh)
+        app.state.feature_order = contract.get("features", [])
+        # Fitted with the model, not a constant here: see select_operating_threshold
+        # in ml/train.py. A hardcoded 0.5 beside a model chosen for 0.6 would
+        # serve a different verdict than the one the published metrics describe.
+        app.state.threshold = float(
+            contract.get("operating_threshold", DEFAULT_THRESHOLD))
+        logger.info("Feature order loaded (%d features), threshold %.2f",
+                    len(app.state.feature_order), app.state.threshold)
     else:
         app.state.feature_order = []
+        app.state.threshold = DEFAULT_THRESHOLD
         logger.warning("features.json not found - feature alignment disabled")
 
     app.state.model_metrics = {}
@@ -158,6 +167,7 @@ async def metrics(request: Request) -> JSONResponse:
         "model_loaded": state.model is not None,
         "model_type": type(state.model).__name__ if state.model else None,
         "feature_count": len(state.feature_order),
+        "decision_threshold": getattr(state, "threshold", DEFAULT_THRESHOLD),
         "cache": state.scan_cache.stats,
         "in_flight": state.in_flight.stats,
         "latency": state.latency.stats,

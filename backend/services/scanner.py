@@ -31,6 +31,14 @@ DNS_BUDGET = 2.5
 THREAT_INTEL_BUDGET = 4.5
 TYPO_BUDGET = 1.0
 
+# Fallback only. The real value is chosen during training -- the best-F1 point
+# that still meets the product's false-positive ceiling -- and written into
+# `ml/features.json` beside the feature order, because it is a property of the
+# fitted model rather than a constant. Callers that loaded the artefact pass it
+# in; 0.5 is what is left when nothing did, and 0.5 is a default rather than a
+# decision: the midpoint of a probability nobody calibrated to be read that way.
+DEFAULT_THRESHOLD = 0.5
+
 # Plain-language readings for the features that most often drive a verdict. The
 # ensemble spans 135 dimensions and has no readable decision path, so the UI
 # surfaces which *inputs* were unusual instead of inventing an explanation.
@@ -93,7 +101,8 @@ def predict(url: str, model, feature_order: list[str] | None = None) -> tuple[fl
 
 
 async def perform_scan(url: str, model=None, feature_order: list[str] | None = None,
-                       executor=None, skip_network: bool = False) -> dict:
+                       executor=None, skip_network: bool = False,
+                       threshold: float = DEFAULT_THRESHOLD) -> dict:
     """Full scan: de-obfuscate, score, then corroborate with live intelligence.
 
     `skip_network=True` returns the model verdict alone. The Streamlit demo uses
@@ -140,7 +149,7 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
         forensics = {"whois": whois_data, "dns": dns_data, "typosquatting": typo_data}
         timings["intel_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
-    final = combine_final_score(confidence, threat_intel, forensics)
+    final = combine_final_score(confidence, threat_intel, forensics, threshold=threshold)
 
     return {
         "url": url,
@@ -148,8 +157,9 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
         "domain": domain,
         "obfuscation_found": obfuscation["obfuscation_techniques_found"],
         "ml": {
-            "is_phishing": confidence >= 0.5 or final["threat_level"] == "malicious",
+            "is_phishing": confidence >= threshold or final["threat_level"] == "malicious",
             "confidence": round(confidence, 4),
+            "threshold": threshold,
             "model_type": type(model).__name__ if model is not None else None,
             "features_used": len(feature_order or features),
             "top_signals": top_signals(features),

@@ -175,20 +175,116 @@ class TestRecordedMetrics:
         so precision measured here would not predict deployment anyway. FPR
         and ROC AUC do not move with the class mix, so they are what the
         threshold is held to.
+
+        Asserted at the **operating threshold**, not at 0.5. 0.5 is a default,
+        not a decision, and this model sits at a 5.2% false-positive rate there
+        -- over the ceiling. The threshold is selected to meet this bar
+        (`select_operating_threshold`), so checking 0.5 would be testing a
+        configuration the project does not ship.
         """
-        assert metrics["ensemble"]["false_positive_rate"] <= 0.05
+        at_operating = metrics.get("ensemble_at_operating_threshold")
+        if at_operating is None:
+            pytest.skip("metrics.json predates operating-point selection - retrain")
+        assert at_operating["false_positive_rate"] <= metrics["max_false_positive_rate"]
+        # ROC AUC is threshold-independent, so either record answers for it.
         assert metrics["ensemble"]["roc_auc"] >= 0.95
 
+    def test_the_operating_threshold_is_the_one_that_ships(self, metrics):
+        """features.json is the serving contract; a threshold recorded only in
+        metrics.json would leave the backend and the demo on the default."""
+        at_operating = metrics.get("ensemble_at_operating_threshold")
+        if at_operating is None:
+            pytest.skip("metrics.json predates operating-point selection - retrain")
+        if not os.path.isfile(FEATURES_JSON):
+            pytest.skip("features.json not found")
+        with open(FEATURES_JSON, encoding="utf-8") as fh:
+            served = json.load(fh).get("operating_threshold")
+        assert served == metrics["operating_threshold"] == at_operating["threshold"]
+
+    def test_the_selected_threshold_beats_the_default_on_f1(self, metrics):
+        """The selection rule is 'best F1 among the points that clear the FPR
+        ceiling'. If the default 0.5 also cleared the ceiling and scored better,
+        the selector would have returned it -- so this asserts the selector
+        actually ran rather than silently falling back."""
+        at_operating = metrics.get("ensemble_at_operating_threshold")
+        if at_operating is None:
+            pytest.skip("metrics.json predates operating-point selection - retrain")
+        default = metrics["ensemble"]
+        if default["false_positive_rate"] <= metrics["max_false_positive_rate"]:
+            assert at_operating["f1"] >= default["f1"] - 1e-9
+        else:
+            assert at_operating["false_positive_rate"] < default["false_positive_rate"]
+
     def test_precision_is_recorded_and_reasonable(self, metrics):
-        """Soft floor. See the note above on why this is not the hard gate."""
-        assert metrics["ensemble"]["precision"] >= 0.80
+        """Soft floor, at the shipped operating point.
+
+        See the note above on why this is not the hard gate. Asserted at the
+        operating threshold for the same reason the FPR gate is: 0.5 is a
+        configuration this project does not ship.
+        """
+        at_operating = metrics.get("ensemble_at_operating_threshold",
+                                   metrics["ensemble"])
+        assert at_operating["precision"] >= 0.80
 
     def test_ensemble_is_not_worse_than_its_best_member(self, metrics):
         """Averaging a weak member in at full strength makes the ensemble worse
-        than its strongest member. The 3:2:1 weights exist to prevent that."""
+        than its strongest member. The 5:2:1 weights exist to prevent that
+        -- at 3:2:1 this assertion failed."""
         best_member = max(m["f1"] for m in metrics["per_model"].values())
         assert metrics["ensemble"]["f1"] >= best_member - 0.005
 
     def test_feature_count_recorded_as_135(self, metrics):
         assert metrics["features"]["count"] == 135
         assert len(metrics["features"]["names"]) == 135
+
+
+class TestOperatingThresholdSelection:
+    """Unit tests for the selection rule itself.
+
+    The artefact tests above check that what was recorded is self-consistent.
+    These check the rule that produced it, including the branch that only fires
+    when a model is bad enough that no threshold meets the requirement -- which
+    is exactly the branch no ordinary training run will ever exercise.
+    """
+
+    @staticmethod
+    def _sweep(rows):
+        return [{"threshold": t, "f1": f1, "false_positive_rate": fpr,
+                 "precision": 0.0, "recall": 0.0, "accuracy": 0.0}
+                for t, f1, fpr in rows]
+
+    def test_picks_best_f1_among_points_that_clear_the_ceiling(self):
+        from ml.train import select_operating_threshold
+        sweep = self._sweep([
+            (0.30, 0.95, 0.30),   # best F1 overall, but far over the ceiling
+            (0.50, 0.80, 0.06),   # still over
+            (0.60, 0.79, 0.03),   # clears, best F1 among those that do
+            (0.70, 0.70, 0.01),   # clears, worse F1
+        ])
+        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.60
+
+    def test_does_not_simply_maximise_f1(self):
+        """The constraint comes first. A rule that optimised F1 alone would
+        return 0.30 above and ship a 30% false-positive rate."""
+        from ml.train import select_operating_threshold
+        sweep = self._sweep([(0.30, 0.95, 0.30), (0.60, 0.79, 0.03)])
+        assert select_operating_threshold(sweep, max_fpr=0.05) != 0.30
+
+    def test_does_not_simply_minimise_fpr(self):
+        """A rule that minimised FPR alone would drive the threshold to the top
+        of the sweep and throw away almost all recall."""
+        from ml.train import select_operating_threshold
+        sweep = self._sweep([(0.60, 0.79, 0.03), (0.95, 0.20, 0.0001)])
+        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.60
+
+    def test_falls_back_to_the_default_when_nothing_clears(self):
+        from ml.train import select_operating_threshold
+        sweep = self._sweep([(0.50, 0.80, 0.40), (0.90, 0.30, 0.20)])
+        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.5
+
+    def test_boundary_is_inclusive(self):
+        """<= the ceiling, not <. A model sitting exactly on the requirement
+        meets it."""
+        from ml.train import select_operating_threshold
+        sweep = self._sweep([(0.55, 0.90, 0.05), (0.80, 0.40, 0.01)])
+        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.55

@@ -21,12 +21,26 @@ for path in (_ROOT, os.path.join(_ROOT, "backend")):
 
 @pytest.fixture(scope="session")
 def model_bundle():
-    """The trained ensemble, or a skip if it has not been built yet."""
+    """The trained ensemble, or a skip if it has not been built yet.
+
+    Returns `(model, feature_order)`. `load_model` also returns the fitted
+    decision threshold, which the tests that need it take from
+    `model_threshold` rather than having every caller unpack a value it
+    ignores.
+    """
     from app.engine import load_model
-    model, order = load_model()
+    model, order, _threshold = load_model()
     if model is None:
         pytest.skip("ml/model.pkl not found - run `python ml/train.py` first")
     return model, order
+
+
+@pytest.fixture(scope="session")
+def model_threshold() -> float:
+    """The operating threshold the artefact actually ships with."""
+    from app.engine import load_model
+    _model, _order, threshold = load_model()
+    return threshold
 
 
 @pytest.fixture

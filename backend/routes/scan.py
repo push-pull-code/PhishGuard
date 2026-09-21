@@ -92,7 +92,8 @@ async def scan_url(payload: ScanRequest, request: Request,
         cache_key,
         lambda: perform_scan(raw_url, model=state.model,
                              feature_order=state.feature_order,
-                             executor=state.executor),
+                             executor=state.executor,
+                             threshold=getattr(state, "threshold", 0.5)),
     )
 
     if not coalesced:

@@ -117,10 +117,28 @@ async def check_virustotal(url: str) -> dict:
 # --------------------------------------------------------------------------- #
 
 async def check_urlhaus(url: str) -> dict:
-    """abuse.ch URLhaus: malware-distribution URLs. No API key required."""
+    """abuse.ch URLhaus: malware-distribution URLs.
+
+    This used to need no credentials, and the code said so for a long time
+    after it stopped being true. abuse.ch now requires an `Auth-Key` header and
+    answers **401** without one, so every lookup was failing and degrading to
+    `available: False` -- correct behaviour, but silent, and it made the feed
+    look permanently down rather than unconfigured.
+
+    A free key comes from https://auth.abuse.ch/. Without one this reports
+    unavailable *with a reason that names the cause*, which is the difference
+    between a user thinking the service is broken and knowing it needs a key.
+    """
+    auth_key = os.environ.get("URLHAUS_AUTH_KEY", "").strip()
+    if not auth_key:
+        return _unavailable(
+            "urlhaus", "no URLHAUS_AUTH_KEY set (free key: https://auth.abuse.ch/)")
     try:
         response = await get_client().post(
-            "https://urlhaus-api.abuse.ch/v1/url/", data={"url": url})
+            "https://urlhaus-api.abuse.ch/v1/url/", data={"url": url},
+            headers={"Auth-Key": auth_key})
+        if response.status_code == 401:
+            return _unavailable("urlhaus", "URLHAUS_AUTH_KEY rejected (401)")
         response.raise_for_status()
         data = response.json()
 
@@ -215,7 +233,8 @@ SUSPICIOUS_MAX = 65
 
 
 def combine_final_score(ml_confidence: float, threat_intel: dict,
-                        forensics: dict | None = None) -> dict:
+                        forensics: dict | None = None,
+                        threshold: float = 0.5) -> dict:
     """Blend model probability, reputation feeds and domain forensics into 0-100.
 
     Reputation feeds are evidence of *guilt* only. A URL absent from every feed
@@ -230,7 +249,9 @@ def combine_final_score(ml_confidence: float, threat_intel: dict,
     weighted_sum = _WEIGHTS["model"] * ml_confidence
     weight_total = _WEIGHTS["model"]
     contributions["model"] = round(_WEIGHTS["model"] * ml_confidence * 100, 1)
-    if ml_confidence >= 0.5:
+    # Same threshold the verdict uses, so the explanation cannot disagree with
+    # the flag it is explaining.
+    if ml_confidence >= threshold:
         reasons.append(f"ML ensemble flagged this URL ({ml_confidence:.1%} confidence)")
 
     vt = threat_intel.get("virustotal", {})

@@ -105,14 +105,14 @@ with tab_members:
     st.markdown(
         """
 The SVM is the weakest member by a wide margin and is still worth keeping. A
-plain `LinearSVC` scored 0.85 F1 -- it underfits badly, because the decision
+plain `LinearSVC` scored 0.817 F1 -- it underfits badly, because the decision
 surface is full of threshold effects (entropy above *x*, TLD in a set, length
 past a knee) that a hyperplane cannot express. Replacing it with a `Nystroem`
 RBF approximation recovered most of that non-linearity at linear cost.
 
-It votes at weight 1 against 3 for XGBoost and 2 for Random Forest. Equal
-weighting made the ensemble score **below XGBoost alone**, which is the usual
-outcome of averaging a weak member in at full strength.
+It votes at weight 1 against 5 for XGBoost and 2 for Random Forest. At 3:2:1
+the ensemble scored **below XGBoost alone**, which is the usual outcome of
+averaging a weak member in at full strength.
         """
     )
     st.dataframe(
@@ -188,12 +188,21 @@ with tab_threshold:
                 hovertemplate="threshold %{x:.2f}<br>" + name + " %{y:.4f}<extra></extra>")
 
         best = frame.loc[frame["f1"].idxmax()]
-        figure.add_vline(x=0.5, line_width=1.5, line_color=STATUS["warning"])
-        figure.add_annotation(x=0.5, y=0.52, text="shipped 0.50", showarrow=False,
-                              xanchor="left", xshift=6,
+        at_operating = headline.get("ensemble_at_operating_threshold",
+                                    headline["ensemble"])
+        # Read the shipped threshold rather than hardcoding it: it is selected
+        # during training and moves when the model is retrained, so a literal
+        # here would quietly start labelling the wrong line.
+        shipped = float(metrics.get("operating_threshold", 0.5))
+        figure.add_vline(x=shipped, line_width=1.5, line_color=STATUS["warning"])
+        figure.add_annotation(x=shipped, y=0.52, text=f"shipped {shipped:.2f}",
+                              showarrow=False, xanchor="left", xshift=6,
                               font={"size": 11, "color": INK_MUTED})
-        figure.add_vline(x=float(best["threshold"]), line_width=1.2,
-                         line_dash="dash", line_color=INK_MUTED)
+        figure.add_vline(x=0.5, line_width=1.0, line_dash="dot",
+                         line_color=INK_MUTED)
+        figure.add_annotation(x=0.5, y=0.47, text="default 0.50", showarrow=False,
+                              xanchor="right", xshift=-6,
+                              font={"size": 10, "color": INK_MUTED})
 
         layout = plotly_layout("Precision and recall trade against each other", height=420)
         layout["xaxis"]["title"] = "Decision threshold"
@@ -203,16 +212,27 @@ with tab_threshold:
 
         st.markdown(
             f"""
-F1 peaks at threshold **{best['threshold']:.2f}** ({best['f1']:.3f}), but the
-shipped threshold is **0.50**. That is deliberate. F1 weights a false alarm and
-a miss equally, and this product does not: flagging a bank's real login page as
-phishing is the failure that gets the extension uninstalled, while a missed URL
-still has three reputation feeds and the domain-forensics penalties behind it.
-The higher threshold buys precision **{headline['ensemble']['precision']:.1%}**
-at a false-positive rate of **{headline['ensemble']['false_positive_rate']:.2%}**.
+The shipped threshold is **{shipped:.2f}**, and it was chosen rather than
+assumed. 0.5 is a default -- the midpoint of a probability nobody calibrated to
+be read that way -- and there this model sits at a
+**{headline['ensemble']['false_positive_rate']:.2%}** false-positive rate,
+above the 5% ceiling the product is held to.
 
-Move the threshold down and recall rises, but so does the number of legitimate
-sites your users get warned about.
+So the rule is constraint first, then optimise: discard every threshold over the
+ceiling, take the best F1 among what remains. That is `select_operating_threshold`
+in `ml/train.py`, and the value it picks travels in `ml/features.json`, so the
+backend and this demo cannot drift from the published metrics.
+
+At **{shipped:.2f}** the ensemble reaches precision
+**{at_operating['precision']:.1%}** at a false-positive rate of
+**{at_operating['false_positive_rate']:.2%}**, against
+**{headline['ensemble']['precision']:.1%}** and
+**{headline['ensemble']['false_positive_rate']:.2%}** at the default.
+
+F1 alone peaks at **{best['threshold']:.2f}** ({best['f1']:.3f}). F1 weights a
+false alarm and a miss equally and this product does not: flagging a bank's real
+login page is what gets the extension uninstalled, while a missed URL still has
+three reputation feeds and the domain-forensics penalties behind it.
             """
         )
         st.dataframe(frame.round(4), use_container_width=True, hide_index=True,

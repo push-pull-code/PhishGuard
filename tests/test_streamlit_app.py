@@ -58,3 +58,34 @@ def test_features_view_computes_135_features():
     assert_clean(app, "features_view.py")
     body = " ".join(str(m.value) for m in app.markdown)
     assert "135 features extracted" in body
+
+
+def test_scan_view_renders_a_verdict_without_touching_the_network():
+    """The demo's front door, and the one view missing from the list above.
+
+    `scan_view` seeds `st.session_state.scan_url` with an example and scans it
+    on first render, so running it unpatched fires a real DNS, WHOIS and
+    three-feed reputation lookup every time the suite runs -- slow, flaky, and
+    rude to the feeds. Patching `ScanEngine.scan` leaves the whole rendering
+    path under test, which is where the bugs in a view actually live, while
+    keeping the network out of it.
+
+    The stub result is not a hand-written dict. It comes from the real pipeline
+    with `skip_network=True`, so if the result *shape* ever changes, this test
+    sees the same change the view does instead of asserting against a fixture
+    that has quietly gone stale.
+    """
+    import asyncio
+    from unittest import mock
+
+    from app.engine import ScanEngine
+    from services.scanner import perform_scan
+
+    sample = asyncio.run(perform_scan(
+        "http://paypal.com.account-verify.secure-login.cf/webscr?cmd=_login",
+        model=None, skip_network=True))
+
+    with mock.patch.object(ScanEngine, "scan", return_value=sample):
+        app = run_view("scan_view.py")
+    assert_clean(app, "scan_view.py")
+    assert app.title, "scan_view rendered no title"

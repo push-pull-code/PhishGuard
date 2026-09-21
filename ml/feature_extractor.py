@@ -86,7 +86,7 @@ _BRANDS = {
     "twitter", "dropbox", "adobe", "chase", "wellsfargo", "bankofamerica",
     "citibank", "hsbc", "santander", "barclays", "dhl", "fedex", "ups", "usps",
     "steam", "roblox", "binance", "coinbase", "metamask", "sbi", "hdfc", "icici",
-    "paytm", "phonepe", "flipkart", "irs", "hmrc", "netflix", "spotify",
+    "paytm", "phonepe", "flipkart", "irs", "hmrc", "spotify",
 }
 
 # Service and language labels that ordinary sites use as subdomains.

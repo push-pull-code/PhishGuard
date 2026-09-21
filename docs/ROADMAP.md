@@ -20,6 +20,11 @@
 - **Label-noise filter** for ISCX's contaminated phishing class.
 - Threshold sweep, per-category recall, latency benchmark — all into
   `ml/artifacts/metrics.json`.
+- **Operating threshold selected, not assumed** — the best-F1 point that still
+  meets the 5% false-positive ceiling, written into `features.json` so the
+  served verdict matches the published metrics.
+- **Leakage ablation** (`ml/ablation.py`) reproducing the original 96.7% from
+  the original code and dismantling it one protocol factor at a time.
 - Chart generation into `docs/charts/`.
 - Generated feature reference ([FEATURES.md](FEATURES.md)).
 
@@ -51,9 +56,22 @@ phishing class is 31% mislabelled (see
 [REPORT.md](REPORT.md#3-the-corpus-was-lying)). The filter removes the worst of
 it, but the class is still small and dated after filtering.
 
-- [ ] Ingest the **PhishTank hourly dump** as a primary phishing source. The
-      loader already exists; only the data file is missing.
-- [ ] Add **OpenPhish** and the **APWG** feed.
+- [x] Ingest the **PhishTank** dump as a primary phishing source — 1,108 rows,
+      now in training. Adding it re-partitioned the domain groups and moved
+      XGBoost's grouped-split precision by 5 points with no change to the
+      model, which is itself the evidence for the next item.
+- [x] **OpenPhish** feed, fetched by `ml/download_data.py`.
+- [ ] **Repeated grouped splits with a confidence interval.** Every grouped
+      number in the report is a single draw, and the PhishTank result above
+      shows that draw has meaningful variance. This is the most likely way the
+      current report quietly misleads a reader.
+- [ ] Schedule the PhishTank/OpenPhish fetch rather than committing a snapshot.
+- [ ] Audit and ingest `ml/data/kaggle_url_corpus.csv` — 822k labelled URLs,
+      in the repository but deliberately not trained on until its labelling has
+      been checked the way ISCX's was.
+- [ ] Add the **APWG** feed.
+- [ ] **A held-out calibration split**, so the operating threshold is not
+      selected on the data it is reported on.
 - [ ] Build a **time-based split** — train on URLs reported before date *T*,
       test on ones after. Closer still to deployment than a grouped split,
       because phishing shapes drift.
@@ -75,6 +93,11 @@ it, but the class is still small and dated after filtering.
 - [ ] **Redis-backed cache** so instances share one. Interfaces in `cache.py`
       are already narrow enough.
 - [ ] Persist scan history — currently an in-memory ring buffer lost on restart.
+- [ ] **An overall scan deadline**, shorter than the sum of the per-service
+      budgets. With every feed unreachable a scan currently costs ~2.5s waiting
+      out timeouts, against 37ms for the offline verdict it already has. The
+      user should get the model's answer and a "sources unavailable" note long
+      before that.
 - [ ] Rate limiting per client.
 - [ ] Negative caching for NXDOMAIN, which is currently re-resolved every time.
 

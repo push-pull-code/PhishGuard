@@ -407,6 +407,76 @@ def chart_holdout(metrics: dict) -> None:
 
 # --------------------------------------------------------------------------- #
 
+# --------------------------------------------------------------------------- #
+# 10. Leakage ablation
+# --------------------------------------------------------------------------- #
+
+def chart_ablation(metrics: dict) -> None:
+    """The 96.7% headline, then one protocol change at a time.
+
+    Horizontal because the rung labels are phrases, not words, and a vertical
+    arrangement would either rotate them or truncate them. Ordered top-down in
+    the order the changes were applied, so the eye reads the decline the same
+    way the report narrates it.
+
+    Precision and F1 only. Recall moves in both directions along the ladder --
+    dropping defacement removes an easy class, the real base rate makes the
+    negative class dominant -- so plotting it here would invite the reader to
+    read a trend into a quantity that has none.
+    """
+    path = os.path.join(ARTIFACTS, "ablation.json")
+    if not os.path.isfile(path):
+        print("  [ ] ablation.json not found - run `python ml/ablation.py`")
+        return
+    with open(path, encoding="utf-8") as fh:
+        payload = json.load(fh)
+
+    rungs = payload.get("rungs", [])
+    if not rungs:
+        return
+
+    labels = [r["headline"] for r in rungs]
+    precision = [r["precision"] for r in rungs]
+    f1 = [r["f1"] for r in rungs]
+
+    fig, ax = plt.subplots(figsize=(9.0, 0.78 * len(rungs) + 2.0))
+    y = np.arange(len(rungs))[::-1]
+    height = 0.36
+
+    b1 = ax.barh(y + height / 2, precision, height * 0.94, label="Precision",
+                 color=SERIES[0], edgecolor=SURFACE, linewidth=1.5, zorder=3)
+    b2 = ax.barh(y - height / 2, f1, height * 0.94, label="F1",
+                 color=SERIES[1], edgecolor=SURFACE, linewidth=1.5, zorder=3)
+
+    for bars, values in ((b1, precision), (b2, f1)):
+        for bar, value in zip(bars, values):
+            ax.text(value + 0.008, bar.get_y() + bar.get_height() / 2,
+                    f"{value:.3f}", va="center", ha="left",
+                    fontsize=8.5, color=INK_SECONDARY)
+
+    # What each change cost, against the rung above it.
+    for i in range(1, len(rungs)):
+        delta = (precision[i] - precision[i - 1]) * 100
+        if abs(delta) < 0.05:
+            continue
+        colour = STATUS["malicious"] if delta < 0 else STATUS["safe"]
+        sign = "−" if delta < 0 else "+"
+        ax.annotate(f"{sign}{abs(delta):.1f} pts precision",
+                    xy=(0.012, y[i] + height / 2 + 0.30), ha="left", va="center",
+                    fontsize=8.5, color=colour, weight="600", zorder=4)
+
+    ax.set_yticks(y)
+    ax.set_yticklabels(labels)
+    ax.set_xlim(0, 1.12)
+    ax.set_xlabel("Score")
+    ax.set_title("What the 96.7% was measuring\n"
+                 "Each rung changes one thing about the protocol, not the model",
+                 fontsize=12)
+    ax.legend(ncol=2, loc="lower right", bbox_to_anchor=(1.0, -0.02))
+    ax.grid(axis="y", visible=False)
+    save(fig, "ablation_ladder.png")
+
+
 def main() -> None:
     if not os.path.isfile(METRICS_PATH):
         print(f"[ERROR] {METRICS_PATH} not found. Run `python ml/train.py` first.")
@@ -427,6 +497,7 @@ def main() -> None:
         ("dataset composition", chart_dataset),
         ("leakage demo", chart_leakage),
         ("holdout comparison", chart_holdout),
+        ("leakage ablation", chart_ablation),
     ]:
         try:
             fn(metrics)

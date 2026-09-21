@@ -118,6 +118,14 @@ what the gate is held to — and they are what
 [`tests/test_model.py`](../tests/test_model.py) asserts. Precision is still
 recorded, with a soft floor.
 
+**The FPR target is a constraint the threshold is chosen under, not a hope.**
+`select_operating_threshold` in [`ml/train.py`](../ml/train.py) takes the sweep,
+discards every point above the ceiling, and returns the best F1 among what
+remains. At the conventional 0.5 this model sits at 0.052 — over the line. At
+the selected 0.60 it sits at 0.030. The chosen value travels in
+`ml/features.json` so the served verdict and the published metrics cannot
+disagree. See [REPORT.md § 6](REPORT.md#6-choosing-an-operating-point).
+
 Recall is deliberately the softer target *for the model*. A missed URL still
 passes through three reputation feeds and the domain-forensics penalties; a
 false positive reaches the user immediately and unconditionally. The holdout

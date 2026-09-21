@@ -138,5 +138,7 @@
     "kw_security",
     "brand_in_subdomain",
     "brand_in_path"
-  ]
+  ],
+  "operating_threshold": 0.6,
+  "max_false_positive_rate": 0.05
 }

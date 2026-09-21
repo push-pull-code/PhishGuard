@@ -28,6 +28,8 @@ for path in (_ROOT, os.path.join(_ROOT, "backend")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+from services.scanner import DEFAULT_THRESHOLD  # noqa: E402
+
 MODEL_PATH = os.path.join(_ROOT, "ml", "model.pkl")
 FEATURES_PATH = os.path.join(_ROOT, "ml", "features.json")
 METRICS_PATH = os.path.join(_ROOT, "ml", "artifacts", "metrics.json")
@@ -49,16 +51,27 @@ class EngineStatus:
 # --------------------------------------------------------------------------- #
 
 def load_model():
-    """Load the ensemble and its feature order. Returns (model, feature_order)."""
+    """Load the ensemble, its feature order and its threshold.
+
+    Returns `(model, feature_order, threshold)`. The threshold comes out of
+    `features.json` rather than being a constant here because it is fitted
+    alongside the model -- retrain on different data and the point that meets
+    the false-positive ceiling moves. A stale hardcoded 0.5 next to a model
+    chosen for 0.6 would silently report a different verdict than the one the
+    metrics describe.
+    """
     if not os.path.isfile(MODEL_PATH):
-        return None, []
+        return None, [], DEFAULT_THRESHOLD
     import joblib
     model = joblib.load(MODEL_PATH)
     order: list[str] = []
+    threshold = DEFAULT_THRESHOLD
     if os.path.isfile(FEATURES_PATH):
         with open(FEATURES_PATH, encoding="utf-8") as fh:
-            order = json.load(fh).get("features", [])
-    return model, order
+            contract = json.load(fh)
+        order = contract.get("features", [])
+        threshold = float(contract.get("operating_threshold", DEFAULT_THRESHOLD))
+    return model, order, threshold
 
 
 def load_metrics() -> dict:
@@ -81,6 +94,7 @@ class ScanEngine:
         self.prefer_api = prefer_api
         self._model = None
         self._feature_order: list[str] = []
+        self._threshold = DEFAULT_THRESHOLD
         self._loaded = False
         self._executor = ThreadPoolExecutor(max_workers=8,
                                             thread_name_prefix="phishguard-demo")
@@ -90,7 +104,7 @@ class ScanEngine:
     @property
     def model(self):
         if not self._loaded:
-            self._model, self._feature_order = load_model()
+            self._model, self._feature_order, self._threshold = load_model()
             self._loaded = True
         return self._model
 
@@ -98,6 +112,11 @@ class ScanEngine:
     def feature_order(self) -> list[str]:
         _ = self.model
         return self._feature_order
+
+    @property
+    def threshold(self) -> float:
+        _ = self.model
+        return self._threshold
 
     # -- mode detection ---------------------------------------------------- #
 
@@ -181,7 +200,8 @@ class ScanEngine:
             raise RuntimeError("No model available. Run `python ml/train.py` first.")
         payload = asyncio.run(perform_scan(
             url, model=self.model, feature_order=self.feature_order,
-            executor=self._executor, skip_network=skip_network))
+            executor=self._executor, skip_network=skip_network,
+            threshold=self.threshold))
         payload["_mode"] = "local"
         payload["cached"] = False
         payload["coalesced"] = False
