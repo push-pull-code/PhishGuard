@@ -1,240 +1,261 @@
+/**
+ * PhishGuard popup UI.
+ *
+ * Pure presentation: every scan, cache lookup and dedup decision happens in the
+ * service worker (background.js), which survives this popup being closed.
+ *
+ * Note on field names. This file used to read `data.threat_score` and
+ * `data.confidence`; the API has always returned `final` and `ml.confidence`.
+ * Both reads were `undefined`, so `level` fell through to its "safe" default
+ * and every site -- including confirmed phishing -- rendered as a green
+ * SAFE 0/100 with "ML confidence: NaN%". The response shape is now mirrored by
+ * `readResult()` in one place so a future API change breaks one function
+ * instead of silently reporting everything as safe.
+ */
 
+const $ = (id) => document.getElementById(id);
 
-const API_BASE = "http://localhost:8000";
+const els = {
+  currentUrl: $("current-url"),
+  loading: $("loading-state"),
+  resultCard: $("result-card"),
+  errorState: $("error-state"),
+  errorTitle: $("error-title"),
+  errorDetail: $("error-detail"),
+  rescanBtn: $("rescan-btn"),
+  threatBadge: $("threat-badge"),
+  threatIcon: $("threat-icon"),
+  threatLabel: $("threat-label"),
+  threatScore: $("threat-score"),
+  confidence: $("confidence-text"),
+  reasons: $("reasons-list"),
+  forensics: $("forensics-grid"),
+  responseTime: $("response-time"),
+};
 
-
-const $currentUrl    = document.getElementById("current-url");
-const $loadingState  = document.getElementById("loading-state");
-const $resultCard    = document.getElementById("result-card");
-const $errorState    = document.getElementById("error-state");
-const $errorTitle    = document.getElementById("error-title");
-const $errorDetail   = document.getElementById("error-detail");
-const $rescanBtn     = document.getElementById("rescan-btn");
-
-const $threatBadge   = document.getElementById("threat-badge");
-const $threatIcon    = document.getElementById("threat-icon");
-const $threatLabel   = document.getElementById("threat-label");
-const $threatScore   = document.getElementById("threat-score");
-const $confidenceText = document.getElementById("confidence-text");
-const $reasonsList   = document.getElementById("reasons-list");
-const $forensicsGrid = document.getElementById("forensics-grid");
-const $responseTime  = document.getElementById("response-time");
-
-
-
-function showLoading() {
-  $loadingState.classList.remove("hidden");
-  $resultCard.classList.add("hidden");
-  $errorState.classList.add("hidden");
-  $rescanBtn.classList.add("hidden");
-}
-
-function showResult() {
-  $loadingState.classList.add("hidden");
-  $resultCard.classList.remove("hidden");
-  $errorState.classList.add("hidden");
-  $rescanBtn.classList.remove("hidden");
-}
-
-function showError(title, detail) {
-  $loadingState.classList.add("hidden");
-  $resultCard.classList.add("hidden");
-  $errorState.classList.remove("hidden");
-  $rescanBtn.classList.remove("hidden");
-  $errorTitle.textContent = title;
-  if (detail) $errorDetail.innerHTML = detail;
-}
-
-
+let activeUrl = null;
+let activeTabId = null;
 
 const THREAT_STYLES = {
   safe: {
     icon: "✅",
-    borderClass: "border-emerald-500/40",
-    bgClass: "bg-emerald-500/10",
-    labelColor: "text-emerald-400",
-    scoreColor: "text-emerald-300",
+    border: "border-emerald-500/40",
+    bg: "bg-emerald-500/10",
+    label: "text-emerald-400",
+    score: "text-emerald-300",
   },
   suspicious: {
     icon: "⚠️",
-    borderClass: "border-amber-500/40",
-    bgClass: "bg-amber-500/10",
-    labelColor: "text-amber-400",
-    scoreColor: "text-amber-300",
+    border: "border-amber-500/40",
+    bg: "bg-amber-500/10",
+    label: "text-amber-400",
+    score: "text-amber-300",
   },
   malicious: {
     icon: "🚨",
-    borderClass: "border-red-500/40",
-    bgClass: "bg-red-500/10",
-    labelColor: "text-red-400",
-    scoreColor: "text-red-300",
+    border: "border-red-500/40",
+    bg: "bg-red-500/10",
+    label: "text-red-400",
+    score: "text-red-300",
   },
 };
 
+/* ------------------------------------------------------------------ */
+/* View state                                                          */
+/* ------------------------------------------------------------------ */
 
+function show(view) {
+  els.loading.classList.toggle("hidden", view !== "loading");
+  els.resultCard.classList.toggle("hidden", view !== "result");
+  els.errorState.classList.toggle("hidden", view !== "error");
+  els.rescanBtn.classList.toggle("hidden", view === "loading");
+}
+
+function showError(title, detail) {
+  els.errorTitle.textContent = title;
+  // textContent, not innerHTML: `detail` can carry a server-supplied error
+  // string, and the popup runs with extension privileges.
+  els.errorDetail.textContent = detail;
+  show("error");
+}
+
+/* ------------------------------------------------------------------ */
+/* Response mapping                                                    */
+/* ------------------------------------------------------------------ */
+
+/** Single place that knows the /scan response shape. */
+function readResult(data) {
+  const final = data.final || {};
+  const ml = data.ml || {};
+  const forensics = data.forensics || {};
+  return {
+    level: final.threat_level || "safe",
+    score: Number.isFinite(final.score) ? final.score : 0,
+    reasons: Array.isArray(final.reasons) ? final.reasons : [],
+    confidence: Number.isFinite(ml.confidence) ? ml.confidence : null,
+    signals: Array.isArray(ml.top_signals) ? ml.top_signals : [],
+    whois: forensics.whois || {},
+    dns: forensics.dns || {},
+    typo: forensics.typosquatting || {},
+    domain: data.domain || "",
+    responseMs: data.response_time_ms,
+    cached: Boolean(data.cached || data.fromCache),
+    coalesced: Boolean(data.coalesced || data.coalescedInExtension),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function addTile(label, value, warn) {
+  const tile = document.createElement("div");
+  tile.className = `bg-slate-800/60 rounded-lg px-2.5 py-2 ${
+    warn ? "border border-amber-500/30" : ""
+  }`;
+
+  const caption = document.createElement("p");
+  caption.className = "text-[10px] uppercase tracking-wider text-slate-500";
+  caption.textContent = label;
+
+  const body = document.createElement("p");
+  body.className = `text-xs font-medium ${warn ? "text-amber-400" : "text-slate-300"}`;
+  body.textContent = value;
+
+  tile.append(caption, body);
+  els.forensics.appendChild(tile);
+}
 
 function renderResult(data) {
-  const level = data.threat_score?.threat_level || "safe";
-  const style = THREAT_STYLES[level] || THREAT_STYLES.safe;
+  const r = readResult(data);
+  const style = THREAT_STYLES[r.level] || THREAT_STYLES.safe;
 
-  $threatBadge.className = `rounded-xl p-4 mb-3 border ${style.borderClass} ${style.bgClass}`;
-  $threatIcon.textContent = style.icon;
-  $threatLabel.textContent = level.toUpperCase();
-  $threatLabel.className = `text-sm font-bold uppercase tracking-wider ${style.labelColor}`;
-  $threatScore.textContent = `${data.threat_score?.score ?? 0}/100`;
-  $threatScore.className = `text-2xl font-bold ${style.scoreColor}`;
-  $confidenceText.textContent = `ML confidence: ${(data.confidence * 100).toFixed(1)}%`;
+  els.threatBadge.className = `rounded-xl p-4 mb-3 border ${style.border} ${style.bg}`;
+  els.threatIcon.textContent = style.icon;
+  els.threatLabel.textContent = r.level.toUpperCase();
+  els.threatLabel.className = `text-sm font-bold uppercase tracking-wider ${style.label}`;
+  els.threatScore.textContent = `${r.score}/100`;
+  els.threatScore.className = `text-2xl font-bold ${style.score}`;
+  els.confidence.textContent =
+    r.confidence === null
+      ? "Model unavailable — verdict from threat intelligence only"
+      : `ML ensemble confidence: ${(r.confidence * 100).toFixed(1)}%`;
 
-  $reasonsList.innerHTML = "";
-  const reasons = data.threat_score?.reasons || ["No threats detected"];
-  for (const reason of reasons) {
+  els.reasons.textContent = "";
+  const lines = r.reasons.length ? r.reasons : ["No threat indicators found"];
+  for (const reason of lines) {
     const li = document.createElement("li");
     li.className = "flex items-start gap-1.5";
-    li.innerHTML = `<span class="text-slate-500 mt-0.5">•</span><span>${reason}</span>`;
-    $reasonsList.appendChild(li);
+    const bullet = document.createElement("span");
+    bullet.className = "text-slate-500 mt-0.5";
+    bullet.textContent = "•";
+    const text = document.createElement("span");
+    text.textContent = reason;
+    li.append(bullet, text);
+    els.reasons.appendChild(li);
   }
 
-  $forensicsGrid.innerHTML = "";
-  const forensics = data.forensics || {};
-
-  const gridItems = [];
-
-  const whois = forensics.whois || {};
-  if (whois.available) {
-    gridItems.push({
-      label: "Domain Age",
-      value: whois.domain_age_days != null ? `${whois.domain_age_days} days` : "Unknown",
-      warn: whois.is_newly_registered,
-    });
-    gridItems.push({
-      label: "Registrar",
-      value: whois.registrar || "Unknown",
-    });
+  els.forensics.textContent = "";
+  if (r.whois.available) {
+    addTile(
+      "Domain Age",
+      r.whois.domain_age_days != null ? `${r.whois.domain_age_days} days` : "Unknown",
+      Boolean(r.whois.is_newly_registered)
+    );
+    addTile("Registrar", r.whois.registrar || "Unknown", false);
+  }
+  if (r.dns.available) {
+    addTile("A Record", r.dns.has_a_record ? "Yes" : "No", !r.dns.has_a_record);
+    addTile("MX Record", r.dns.has_mx_record ? "Yes" : "No", !r.dns.has_mx_record);
+  }
+  if (r.typo.is_typosquat) {
+    addTile(
+      "Typosquat",
+      `${r.typo.original_brand} (${r.typo.detection || "edit distance"})`,
+      true
+    );
+  }
+  for (const signal of r.signals.slice(0, 2)) {
+    addTile("Signal", signal.explanation, true);
   }
 
-  const dnsData = forensics.dns || {};
-  if (dnsData.available !== false) {
-    gridItems.push({
-      label: "A Record",
-      value: dnsData.has_a_record ? "Yes ✓" : "No ✗",
-      warn: !dnsData.has_a_record,
-    });
-    gridItems.push({
-      label: "MX Record",
-      value: dnsData.has_mx_record ? "Yes ✓" : "No ✗",
-      warn: !dnsData.has_mx_record,
-    });
-  }
+  const parts = [];
+  if (Number.isFinite(r.responseMs)) parts.push(`${r.responseMs.toFixed(0)}ms`);
+  if (r.cached) parts.push("cached");
+  if (r.coalesced) parts.push("deduplicated");
+  els.responseTime.textContent = parts.length ? `Scanned in ${parts.join(" · ")}` : "";
 
-  const typo = forensics.typosquatting || {};
-  if (typo.is_typosquat) {
-    gridItems.push({
-      label: "Typosquat",
-      value: `→ ${typo.original_brand} (dist ${typo.edit_distance})`,
-      warn: true,
-    });
-  }
-
-  for (const item of gridItems) {
-    const div = document.createElement("div");
-    div.className = `bg-slate-800/60 rounded-lg px-2.5 py-2 ${item.warn ? "border border-amber-500/30" : ""}`;
-    div.innerHTML = `
-      <p class="text-[10px] uppercase tracking-wider text-slate-500">${item.label}</p>
-      <p class="text-xs font-medium ${item.warn ? "text-amber-400" : "text-slate-300"}">${item.value}</p>
-    `;
-    $forensicsGrid.appendChild(div);
-  }
-
-  $responseTime.textContent = `Scanned in ${data.response_time_ms?.toFixed(0) || "?"}ms`;
-
-  showResult();
+  show("result");
 }
 
+/* ------------------------------------------------------------------ */
+/* Scanning                                                            */
+/* ------------------------------------------------------------------ */
 
+function requestScan(url, refresh) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage(
+      { action: "scan", url, tabId: activeTabId, refresh },
+      (response) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(response || { ok: false, error: "No response from service worker" });
+      }
+    );
+  });
+}
 
-async function scanUrl(url) {
-  showLoading();
+async function scan(url, { refresh = false } = {}) {
+  show("loading");
+  const response = await requestScan(url, refresh);
 
-  try {
-    const cached = await new Promise((resolve) => {
-      chrome.runtime.sendMessage(
-        { action: "getCachedResult", url },
-        (response) => resolve(response)
-      );
-    });
-
-    if (cached && cached.result) {
-      renderResult(cached.result);
-      $responseTime.textContent += " (cached)";
-      return;
-    }
-  } catch {
+  if (response.ok) {
+    renderResult(response.result);
+    return;
   }
 
-  try {
-    const res = await fetch(`${API_BASE}/scan/`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}: ${res.statusText}`);
-    }
-
-    const data = await res.json();
-    renderResult(data);
-
-    chrome.runtime.sendMessage({
-      action: "cacheResult",
-      url,
-      result: data,
-    });
-
-  } catch (err) {
-    console.error("Scan failed:", err);
-
-    if (err.message.includes("Failed to fetch") || err.message.includes("NetworkError")) {
-      showError(
-        "Backend not running",
-        `Start the API server with:<br/>
-         <code class="bg-slate-800 px-2 py-0.5 rounded text-[11px] mt-1 inline-block">
-           python backend/main.py
-         </code>`
-      );
-    } else {
-      showError("Scan failed", `<span class="text-xs text-slate-500">${err.message}</span>`);
-    }
+  const message = response.error || "Unknown error";
+  if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    showError(
+      "Backend not running",
+      "Start the API with:  python backend/main.py  (expected at http://localhost:8000)"
+    );
+  } else {
+    showError("Scan failed", message);
   }
 }
 
-
+/* ------------------------------------------------------------------ */
+/* Boot                                                                */
+/* ------------------------------------------------------------------ */
 
 document.addEventListener("DOMContentLoaded", () => {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
     const url = tab?.url;
+    activeTabId = tab?.id ?? null;
 
-    if (!url || url.startsWith("chrome://") || url.startsWith("chrome-extension://")) {
-      $currentUrl.textContent = url || "N/A";
+    if (!url || !/^https?:\/\//i.test(url)) {
+      els.currentUrl.textContent = url || "N/A";
       showError(
         "Cannot scan this page",
-        "<span class='text-xs text-slate-500'>Chrome internal pages cannot be scanned.</span>"
+        "Only http:// and https:// pages can be scanned. Browser-internal pages are out of scope."
       );
       return;
     }
 
-    $currentUrl.textContent = url;
-    $currentUrl.title = url;
-
-    scanUrl(url);
+    // Keep the real URL in a variable rather than re-reading it from the DOM.
+    // The element is styled with `truncate`, and reading it back for a rescan
+    // is one CSS change away from sending a clipped URL to the API.
+    activeUrl = url;
+    els.currentUrl.textContent = url;
+    els.currentUrl.title = url;
+    scan(url);
   });
 
-  $rescanBtn.addEventListener("click", () => {
-    const url = $currentUrl.textContent;
-    if (url && url !== "Loading…") {
-      chrome.runtime.sendMessage({ action: "clearCache", url });
-      scanUrl(url);
-    }
+  els.rescanBtn.addEventListener("click", () => {
+    if (activeUrl) scan(activeUrl, { refresh: true });
   });
 });

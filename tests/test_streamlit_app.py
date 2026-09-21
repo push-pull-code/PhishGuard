@@ -1,0 +1,60 @@
+"""Smoke tests for the Streamlit demo.
+
+Uses Streamlit's own `AppTest` harness, which executes a view script in-process
+and surfaces any exception it raised. Without this, a broken view is only
+discovered by opening the browser and clicking through six pages.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VIEWS = os.path.join(_ROOT, "app", "views")
+
+pytest.importorskip("streamlit", reason="streamlit not installed")
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+
+def run_view(name: str, timeout: float = 90):
+    app = AppTest.from_file(os.path.join(VIEWS, name), default_timeout=timeout)
+    app.run()
+    return app
+
+
+def assert_clean(app, name: str):
+    if app.exception:
+        messages = "\n".join(str(e.value) for e in app.exception)
+        pytest.fail(f"{name} raised:\n{messages}")
+
+
+@pytest.mark.parametrize("view", [
+    "report_view.py",
+    "features_view.py",
+    "about_view.py",
+    "performance_view.py",
+])
+def test_view_renders_without_exceptions(view):
+    """These four render on load with no user input."""
+    assert_clean(run_view(view), view)
+
+
+def test_batch_view_renders_idle():
+    """Renders its input form and stops until the user presses Scan."""
+    assert_clean(run_view("batch_view.py"), "batch_view.py")
+
+
+def test_report_view_shows_metrics():
+    app = run_view("report_view.py")
+    assert_clean(app, "report_view.py")
+    # Either the real metrics rendered, or the "no metrics" warning did.
+    assert app.title or app.warning
+
+
+def test_features_view_computes_135_features():
+    app = run_view("features_view.py")
+    assert_clean(app, "features_view.py")
+    body = " ".join(str(m.value) for m in app.markdown)
+    assert "135 features extracted" in body

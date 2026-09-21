@@ -1,7 +1,34 @@
-node_modules/
+# Python
 __pycache__/
-*.pyc
-ml/data/*.csv
-.env
+*.py[cod]
+*.egg-info/
 venv/
+.venv/
+env/
+
+# Node (the React dashboard was removed in favour of the Streamlit app)
+node_modules/
+
+# Secrets
+.env
+backend/.env
+.streamlit/secrets.toml
+
+# Training artefacts that are regenerated, not shipped.
+# model.pkl and features.json ARE committed so the demo works on a fresh clone.
+ml/artifacts/dataset_cache.npz
+ml/artifacts/train_full.log
+
+# Large source corpora. The three already in git history stay tracked; this
+# rule stops a fresh dump being committed by accident. `ml/download_data.py`
+# refetches what is fetchable, and ml/train.py skips whatever is missing.
+ml/data/*.csv
+# ...except the curated real-world holdout. It is 8KB, hand-built, and cannot
+# be re-downloaded from anywhere, so it is the one .csv that must be committed.
+!ml/data/holdout.csv
+
+# Tooling
+.pytest_cache/
 .cph/
+.DS_Store
+*.log

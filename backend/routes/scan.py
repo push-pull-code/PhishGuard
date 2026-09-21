@@ -1,103 +1,145 @@
+"""The /scan endpoints.
+
+Thin: this module owns HTTP concerns (validation, caching, coalescing, history)
+and delegates the actual analysis to `services.scanner`, which the Streamlit
+demo also calls directly.
+"""
+
+from __future__ import annotations
+
 import asyncio
+import logging
 import time
 from typing import Any
-from urllib.parse import urlparse
-from fastapi import APIRouter, Request
+
+from fastapi import APIRouter, Body, Query, Request
 from pydantic import BaseModel, Field
-from ml.feature_extractor import extract_features, decode_obfuscation
-from services.threat_intel import run_threat_intel, combine_final_score
-from services.domain_intel import get_whois_info, get_dns_records, detect_typosquatting
-router = APIRouter(prefix='/scan', tags=['Scan'])
+
+from ml.feature_extractor import canonicalize, registered_domain
+from services.scanner import perform_scan
+
+logger = logging.getLogger("phishguard.scan")
+router = APIRouter(prefix="/scan", tags=["Scan"])
+
 
 class ScanRequest(BaseModel):
-    url: str = Field(..., description='The URL to analyse for phishing')
+    url: str = Field(..., min_length=3, max_length=2048,
+                     description="The URL to analyse",
+                     examples=["http://paypa1-secure.tk/login"])
+
 
 class MLResult(BaseModel):
     is_phishing: bool
     confidence: float
+    model_type: str | None = None
+    features_used: int = 0
+    top_signals: list[dict[str, Any]] = []
 
-class ThreatScoreResponse(BaseModel):
+
+class ThreatScore(BaseModel):
     threat_level: str
     score: int
     reasons: list[str]
+    score_contributions: dict[str, float] = {}
+    forensic_penalty: float = 0.0
+    sources_available: list[str] = []
+
 
 class ScanResponse(BaseModel):
     url: str
     cleaned_url: str
+    domain: str
     obfuscation_found: list[str]
     ml: MLResult
     threat_intel: dict[str, Any]
     forensics: dict[str, Any]
-    final: ThreatScoreResponse
+    final: ThreatScore
     response_time_ms: float
+    cached: bool = False
+    coalesced: bool = False
+    timings_ms: dict[str, float] = {}
 
-@router.post('/', response_model=ScanResponse)
-async def scan_url(req: ScanRequest, request: Request):
-    start = time.perf_counter()
-    url_to_scan = req.url.strip()
-    if not url_to_scan.startswith(('http://', 'https://')):
-        url_to_scan = 'http://' + url_to_scan
-    obfus = decode_obfuscation(url_to_scan)
-    cleaned_url: str = obfus['cleaned_url']
-    obfuscation_found: list[str] = obfus['obfuscation_techniques_found']
-    features: dict = extract_features(cleaned_url)
-    feature_order: list[str] = request.app.state.feature_order
-    aligned_values = [features.get(col, 0) for col in feature_order]
-    model = request.app.state.model
-    if model is not None and feature_order:
-        proba = model.predict_proba([aligned_values])[0]
-        ml_confidence = float(proba[1])
-        is_phishing = ml_confidence >= 0.5
-    else:
-        ml_confidence = 0.0
-        is_phishing = False
-    parsed = urlparse(cleaned_url)
-    bare_domain = (parsed.netloc or '').split('@')[-1].split(':')[0]
-    if bare_domain.startswith('www.'):
-        bare_domain = bare_domain[4:]
-    loop = asyncio.get_event_loop()
 
-    async def run_sync(func, *args):
-        return await loop.run_in_executor(None, func, *args)
-    threat_intel_result, whois_result, dns_result, typo_result = await asyncio.gather(
-        asyncio.wait_for(run_threat_intel(cleaned_url), timeout=2.0),
-        asyncio.wait_for(run_sync(get_whois_info, bare_domain), timeout=2.0),
-        asyncio.wait_for(run_sync(get_dns_records, bare_domain), timeout=1.0),
-        run_sync(detect_typosquatting, bare_domain),
-        return_exceptions=True
+@router.post("/", response_model=ScanResponse)
+async def scan_url(payload: ScanRequest, request: Request,
+                   refresh: bool = Query(False, description="Bypass the cache")):
+    """Scan one URL.
+
+    Order matters: cache first, then coalescing, then the real work. The cache
+    answers requests that arrive after a scan finished; coalescing answers ones
+    that arrive while a scan is still running. Checking them the other way round
+    would make every caller in a stampede wait on a live scan whose answer was
+    already sitting in the cache.
+    """
+    state = request.app.state
+    started = time.perf_counter()
+    raw_url = payload.url.strip()
+
+    # Keyed on the registered domain, not the full URL. Domain age, DNS records
+    # and reputation are domain-level facts, so a per-URL key would give a hit
+    # rate near zero while a user browses a single site.
+    cache_key = registered_domain(raw_url) or canonicalize(raw_url)
+
+    if not refresh:
+        hit = await state.scan_cache.get(cache_key)
+        if hit is not None:
+            elapsed = round((time.perf_counter() - started) * 1000, 2)
+            state.latency.record(elapsed)
+            return {**hit, "cached": True, "coalesced": False,
+                    "response_time_ms": elapsed}
+
+    result, coalesced = await state.in_flight.run(
+        cache_key,
+        lambda: perform_scan(raw_url, model=state.model,
+                             feature_order=state.feature_order,
+                             executor=state.executor),
     )
-    if isinstance(threat_intel_result, Exception):
-        threat_intel_result = {'virustotal': {}, 'urlhaus': {}, 'error': str(threat_intel_result)}
-    if isinstance(whois_result, Exception):
-        whois_result = {'error': str(whois_result)}
-    if isinstance(dns_result, Exception):
-        dns_result = {'error': str(dns_result)}
-    if isinstance(typo_result, Exception):
-        typo_result = {'error': str(typo_result)}
-    forensics_data = {'whois': whois_result, 'dns': dns_result, 'typosquatting': typo_result}
-    threat_score_data = combine_final_score(ml_confidence, threat_intel_result, forensics_data)
-    if whois_result.get('is_newly_registered'):
-        age = whois_result.get('domain_age_days', '?')
-        threat_score_data['reasons'].append(f'Domain is newly registered ({age} days old — phishing domains are typically < 180 days)')
-    if typo_result.get('is_typosquat'):
-        brand = typo_result.get('original_brand', '?')
-        dist = typo_result.get('edit_distance', '?')
-        threat_score_data['reasons'].append(f"Possible typosquat of '{brand}' (edit distance: {dist})")
-    domain_age = whois_result.get('domain_age_days')
-    is_new = domain_age is not None and domain_age < 365
-    if dns_result.get('available') and (not dns_result.get('has_mx_record')) and is_new:
-        threat_score_data['reasons'].append('Domain has no MX record and is relatively new — suspicious for a business')
-    if threat_score_data['threat_level'] == 'malicious':
-        is_phishing = True
-    elapsed_ms = (time.perf_counter() - start) * 1000.0
-    result = ScanResponse(url=req.url, cleaned_url=cleaned_url, obfuscation_found=obfuscation_found, ml=MLResult(is_phishing=is_phishing, confidence=round(ml_confidence, 4)), threat_intel=threat_intel_result, forensics={'whois': whois_result, 'dns': dns_result, 'typosquatting': typo_result}, final=ThreatScoreResponse(**threat_score_data), response_time_ms=round(elapsed_ms, 2))
-    history: list = request.app.state.scan_history
-    history.append(result.model_dump())
-    if len(history) > 100:
-        request.app.state.scan_history = history[-100:]
-    return result
 
-@router.get('/history')
-async def scan_history(request: Request):
-    history: list = request.app.state.scan_history
-    return {'count': len(history), 'scans': history}
+    if not coalesced:
+        await state.scan_cache.set(cache_key, result)
+
+    state.latency.record(result["response_time_ms"])
+
+    history = state.scan_history
+    history.append({
+        "url": result["url"], "domain": result["domain"],
+        "threat_level": result["final"]["threat_level"],
+        "score": result["final"]["score"],
+        "confidence": result["ml"]["confidence"],
+        "response_time_ms": result["response_time_ms"],
+        "timestamp": time.time(),
+    })
+    if len(history) > 200:
+        del history[: len(history) - 200]
+
+    return {**result, "cached": False, "coalesced": coalesced}
+
+
+@router.post("/batch")
+async def scan_batch(request: Request,
+                     urls: list[str] = Body(..., embed=True, max_length=20)):
+    """Scan up to 20 URLs concurrently.
+
+    Duplicates within one batch cost nothing extra: they collapse onto a single
+    execution through the same in-flight registry the HTTP layer uses.
+    """
+    results = await asyncio.gather(
+        *(scan_url(ScanRequest(url=u), request) for u in urls[:20]),
+        return_exceptions=True)
+    return {
+        "count": len(results),
+        "results": [{"error": str(r)} if isinstance(r, BaseException) else r
+                    for r in results],
+    }
+
+
+@router.get("/history")
+async def scan_history(request: Request, limit: int = Query(50, ge=1, le=200)):
+    history = request.app.state.scan_history
+    return {"count": len(history), "scans": history[-limit:][::-1]}
+
+
+@router.post("/cache/clear")
+async def clear_cache(request: Request):
+    await request.app.state.scan_cache.clear()
+    return {"cleared": True, "cache": request.app.state.scan_cache.stats}

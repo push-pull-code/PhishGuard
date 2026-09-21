@@ -1,0 +1,71 @@
+url,label,note
+https://www.amazon.in/gp/cart/view.html,0,major retailer deep path
+https://www.flipkart.com/apple-iphone-15/p/itm6ac6485515ae4,0,retailer product page with sku
+https://www.bbc.co.uk/news/world-asia-12345678,0,news article multi-part tld
+https://en.wikipedia.org/wiki/Phishing,0,language subdomain
+https://docs.python.org/3/library/asyncio.html,0,docs subdomain with extension
+https://mail.google.com/mail/u/0/#inbox,0,service subdomain with fragment
+https://www.google.com/search?q=phishing+detection,0,search query string
+https://github.com/push-pull-code/PhishGuard,0,code host
+https://stackoverflow.com/questions/11227809/why-is-processing-a-sorted-array-faster,0,long slug
+https://www.iitg.ac.in/cse/,0,academic multi-part tld
+https://www.nytimes.com/2024/03/15/technology/ai-regulation.html,0,news dated path
+https://www.reddit.com/r/netsec/comments/1abcdef/some_thread_title/,0,forum deep path
+https://www.linkedin.com/in/some-person-name-12345678/,0,profile with digits
+https://www.paypal.com/signin,0,brand own domain login page
+https://accounts.google.com/signin/v2/identifier?flowName=GlifWebSignIn,0,real login flow
+https://www.microsoft.com/en-in/software-download/windows11,0,vendor download page
+https://support.apple.com/en-in/HT201487,0,support article
+https://www.netflix.com/browse,0,streaming
+https://www.icicibank.com/personal-banking/accounts,0,bank marketing page
+https://retail.onlinesbi.sbi/retail/login.htm,0,real bank login
+https://news.ycombinator.com/item?id=38901234,0,link aggregator
+https://pypi.org/project/scikit-learn/,0,package index
+https://www.cloudflare.com/learning/security/threats/phishing-attack/,0,vendor learning page
+https://developer.mozilla.org/en-US/docs/Web/API/fetch,0,docs deep path
+https://www.imdb.com/title/tt0111161/,0,media database
+https://in.finance.yahoo.com/quote/RELIANCE.NS/,0,multi-level subdomain
+https://www.jpmorgan.com/insights/markets,0,financial institution
+https://www.irctc.co.in/nget/train-search,0,government booking portal
+https://scholar.google.com/citations?user=abc123,0,academic subdomain
+https://www.dhl.com/in-en/home/tracking.html,0,logistics tracking
+https://m.youtube.com/watch?v=dQw4w9WgXcQ,0,mobile subdomain
+https://www.adidas.co.in/men-shoes,0,retail category
+https://azure.microsoft.com/en-us/products/kubernetes-service,0,cloud product page
+https://www.who.int/news-room/fact-sheets/detail/malaria,0,intl org
+https://openlibrary.org/search?q=phishing,0,search on nonprofit
+http://paypal.com.account-verify.secure-login.cf/webscr?cmd=_login&dispatch=5885,1,brand as subdomain on free tld
+http://paypa1-secure-login.tk/verify,1,homoglyph plus free tld
+http://arnazon.com/orders/signin,1,rn homoglyph
+http://micros0ft-account-verify.ml/login.php,1,digit homoglyph combosquat
+http://netflix-support.gq/account/update.php,1,combosquat free tld
+http://secure-appleid-verify.ml/login?email=victim@example.com,1,email in query
+http://sbi-onlinebanking-verify.xyz/login.php,1,bank combosquat
+http://0xc0a80101/secure/login.php,1,hex encoded ip host
+http://192.168.1.1@evil-domain.xyz/account/verify,1,at sign userinfo trick
+http://198.51.100.23/wp-includes/js/paypal/signin.php,1,raw ip compromised wp path
+http://free-gift-card-winner.top/claim?id=88213,1,lure tld
+http://icloud-find-my-iphone.gq/locate/signin,1,brand combosquat
+http://wellsfarg0-online.com/login/identity.php,1,digit homoglyph bank
+http://update-your-account-now.click/verify/index.php,1,lure tld generic
+http://dhl-parcel-redelivery.buzz/tracking?id=8823412,1,logistics lure
+http://chase-verify.secure-alerts.cf/auth/login.php,1,bank double label
+http://bankofamerica.com.login-secure.tk/signin,1,brand dot in subdomain
+http://hdfc-netbanking-secure.xyz/login.htm,1,indian bank combosquat
+http://steamcommunlty.com/tradeoffer/new/?partner=123,1,typosquat gaming
+http://binance-withdrawal-confirm.icu/auth,1,crypto lure
+http://coinbase-wallet-restore.top/seed,1,crypto seed phrase lure
+http://office365-password-expiry.gq/owa/auth.php,1,enterprise credential lure
+http://instagram-copyright-appeal.cyou/form,1,social lure
+http://whatsapp-web-verify.sbs/qr,1,messaging lure
+http://fedex-customs-clearance-fee.quest/pay,1,logistics payment lure
+http://amazon.co.jp.security-check.ml/signin,1,brand with foreign tld in subdomain
+http://xn--pypal-4ve.com/signin,1,punycode homograph
+http://verify-account.paypal.com.evil-host.tk/webscr,1,deep brand subdomain chain
+http://0300.0250.01.01/admin/login.php,1,octal encoded ip
+http://secure.bank-of-america.verify-now.click/login,1,hyphenated brand plus lure tld
+http://roblox-free-robux-generator.top/claim,1,gaming lure
+http://linkedin-security-alert.cam/verify/profile,1,professional network lure
+http://irs-tax-refund-2024.rest/claim?ssn=,1,tax lure with ssn param
+http://metamask-wallet-sync.cyou/restore/seed.php,1,crypto wallet lure
+http://apple-id-locked.monster/unlock/verify.php,1,account lock lure

@@ -1,0 +1,15 @@
+# Theme mirrors ml/palette.py so the Streamlit chrome, the Plotly charts in the
+# app, and the matplotlib charts in the README all read as one system.
+[theme]
+base = "light"
+primaryColor = "#2a78d6"
+backgroundColor = "#fcfcfb"
+secondaryBackgroundColor = "#f2f1ed"
+textColor = "#0b0b0b"
+font = "sans serif"
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false
