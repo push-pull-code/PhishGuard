@@ -1,0 +1,8 @@
+# Root requirements: what Streamlit Community Cloud installs automatically.
+#
+# It exists so a deploy needs no configuration -- Streamlit looks for exactly
+# this file at the repository root. The actual dependency lists live next to
+# the things they serve, and this file just pulls both in, so there is one
+# place to change a pin rather than three that drift.
+-r backend/requirements.txt
+-r requirements-demo.txt
