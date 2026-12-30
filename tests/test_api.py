@@ -1,7 +1,6 @@
 """API-level tests against the real FastAPI app.
 
-Network-bound services are stubbed so the suite is deterministic and runs
-offline so the HTTP contract, caching and privacy settings are deterministic.
+Network-bound services are stubbed so the HTTP, caching and privacy tests run offline.
 """
 
 from __future__ import annotations
@@ -136,16 +135,20 @@ class TestCaching:
                              params={"refresh": "true"}).json()
         assert forced["cached"] is False
 
-    def test_clear_requires_token_and_empties_the_cache(self, client, monkeypatch):
+    def test_clear_requires_token_and_empties_the_cache(self, client):
         client.post("/scan/", json={"url": "https://clear-test.com/"})
         assert client.post("/scan/cache/clear").status_code == 403
 
-        monkeypatch.setattr(client.app.state, "api_token", "test-token")
-        assert client.post("/scan/cache/clear").status_code == 401
-        response = client.post("/scan/cache/clear",
-                               headers={"Authorization": "Bearer test-token"})
-        assert response.status_code == 200
-        assert response.json()["cache"]["size"] == 0
+        original_token = client.app.state.api_token
+        client.app.state.api_token = "test-token"
+        try:
+            assert client.post("/scan/cache/clear").status_code == 401
+            response = client.post("/scan/cache/clear",
+                                   headers={"Authorization": "Bearer test-token"})
+            assert response.status_code == 200
+            assert response.json()["cache"]["size"] == 0
+        finally:
+            client.app.state.api_token = original_token
 
     def test_cache_keeps_offline_and_enriched_verdicts_separate(self, client):
         url = "https://example.com/mode-test"
