@@ -7,7 +7,13 @@ lookups are optional and individually selected.
 
 **Status** · Public development preview. [Release and licensing status](docs/RELEASE_READINESS.md)
 
-## Quick start
+## Offline Python library and CLI
+
+The `phishguard-triage` alpha can be installed from this checkout with
+`python -m pip install .`. It reports local lexical and brand indicators.
+See [package usage and build instructions](docs/PACKAGING.md).
+
+## API quick start
 
 Use Python 3.12. These commands start the API on loopback. See the
 [Windows setup](docs/INTEGRATION.md#local-api-setup) for PowerShell equivalents.

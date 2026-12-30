@@ -10,7 +10,7 @@ code license and clearance for the material included in the distribution.
 | Training snapshots and model weights | Current checkouts exclude the source corpora and serialized weights. The project retains a curated regression fixture and historical benchmark metadata. | Verify rights for the exact training snapshots and derived model. If those rights are unavailable, train a release model on inputs with documented permissions. |
 | Git history | Earlier public Git objects contain dataset snapshots and model weights. CI checks which files are tracked in the current checkout. | Review historical assets with the owners and coordinate repository history remediation where needed. |
 | Optional demo dependency | Pillow 13.0.0 is the latest verified release and is affected by `CVE-2026-137940`. The advisory lists no published patched version. The backend-only installation excludes Pillow. | Install and audit the first fixed demo dependency release when it is available. |
-| Package distribution | The proposed core library and CLI have not been packaged. The name `phishguard` is taken on PyPI. | Select a distinct name, validate clean wheel and sdist installs, and rerun the release checks on the resulting files. |
+| Package distribution | The offline library and CLI build as `phishguard-triage` version `0.1.0a1`. The name returned no project on either index when checked. | Recheck availability and rerun the artifact checks after the rights review. See [Packaging](PACKAGING.md). |
 
 ## Dependency audit
 

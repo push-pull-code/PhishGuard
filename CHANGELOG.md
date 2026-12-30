@@ -4,6 +4,8 @@
 
 ### Added
 
+- Offline `phishguard-triage` alpha library, JSON Lines CLI, wheel and source distribution configuration.
+
 - Contributor, conduct, security and API integration documentation.
 - GitHub issue and pull request templates and CI for Python, Node.js and
   dependency auditing.

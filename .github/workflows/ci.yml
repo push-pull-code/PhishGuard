@@ -38,6 +38,7 @@ jobs:
             requirements*.txt
             backend/requirements.txt
             backend/security-constraints.txt
+            pyproject.toml
       - name: Check tracked data and model boundaries
         if: runner.os == 'Linux'
         shell: bash
@@ -74,6 +75,19 @@ jobs:
           python -m pip check
       - name: Run offline Python tests
         run: python -m pytest
+      - name: Verify installed offline package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install build twine
+          python -m build --outdir "$RUNNER_TEMP/dist"
+          python -m twine check --strict "$RUNNER_TEMP"/dist/*
+          python -m venv "$RUNNER_TEMP/package-check"
+          py="$RUNNER_TEMP/package-check/bin/python"
+          "$py" -m pip install "$RUNNER_TEMP"/dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$py" -c 'from phishguard_triage import scan_url; assert scan_url("https://example.org/")["verdict"] == "indeterminate"'
+          "$RUNNER_TEMP/package-check/bin/phishguard-triage" https://example.org/
       - name: Audit backend and demo dependencies
         if: runner.os == 'Linux'
         shell: bash

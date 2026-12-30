@@ -23,10 +23,10 @@ the scanner while the package interface and release checks are being prepared.
    data. Separate campaigns and domains, and compare a reputation-only
    baseline, a simple lexical model, XGBoost and the existing ensemble.
    Report recall at low false-positive rates with uncertainty estimates.
-3. **Package the core scanner.** Define a small stable Python interface and
-   a CLI for single or newline-delimited URLs. Validate a wheel and source
-   distribution in clean environments. Choose a distinct distribution name
-   after checking the package index.
+3. **Validate the core release candidate.** The offline library and CLI
+   have an alpha wheel and source distribution under `phishguard-triage`.
+   Recheck the name and verify clean installs of the approved artifacts.
+   [Packaging](PACKAGING.md)
 4. **Run release checks.** Audit final artifacts, verify installation and
    check dependency advisories before preparing a beta.
 
