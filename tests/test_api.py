@@ -94,9 +94,23 @@ class TestScan:
         response = client.post("/scan/", json={"url": "http://a.com/" + "x" * 5000})
         assert response.status_code == 422
 
+    @pytest.mark.parametrize("url", [
+        "ftp://example.com/path", "https://", "https://example.com:65536/",
+        "https://example.com:0/", "https://example.com:/",
+        "https://[2001:db8::1]extra/", "https://example.com/a b",
+    ])
+    def test_invalid_scheme_host_or_port_is_rejected(self, client, url):
+        assert client.post("/scan/", json={"url": url}).status_code == 422
+
+    def test_bracketed_ipv6_and_port(self, client):
+        response = client.post("/scan/", json={"url": "http://[2001:db8::1]:8080/path"})
+        assert response.status_code == 200
+        assert response.json()["domain"] == "2001:db8::1"
+
     def test_response_time_header(self, client):
         response = client.post("/scan/", json={"url": "https://example.com/"})
         assert "X-Response-Time-Ms" in response.headers
+        assert response.headers["Cache-Control"] == "no-store"
 
 
 class TestCaching:

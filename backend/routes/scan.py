@@ -12,13 +12,15 @@ import time
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
+from ml.feature_extractor import validate_scan_url
 from routes.access import has_api_token
+from services.cache import ScanCapacityError
 from services.scanner import EnrichmentSource, perform_scan
 
 router = APIRouter(prefix="/scan", tags=["Scan"])
-ScanURL = Annotated[str, Field(min_length=3, max_length=2048)]
+ScanURL = Annotated[str, Field(min_length=3, max_length=2048), AfterValidator(validate_scan_url)]
 
 
 class ScanRequest(BaseModel):
@@ -86,6 +88,7 @@ async def scan_url(payload: ScanRequest, request: Request,
     # The verdict and the response both depend on the full URL, including its
     # path and query. The displayed URL must match this request.
     cache_key = (raw_url, enrichment)
+    generation = state.scan_cache.generation
 
     if not refresh:
         hit = await state.scan_cache.get(cache_key)
@@ -96,16 +99,20 @@ async def scan_url(payload: ScanRequest, request: Request,
                     "response_time_ms": elapsed}
 
     async def scan_and_cache() -> dict:
-        result = await perform_scan(raw_url, model=state.model,
-                                    feature_order=state.feature_order,
-                                    executor=state.executor,
-                                    enrichment=enrichment,
-                                    threshold=getattr(state, "threshold", 0.5))
+        async with state.scan_slots:
+            result = await perform_scan(raw_url, model=state.model,
+                                        feature_order=state.feature_order,
+                                        executor=state.executor,
+                                        enrichment=enrichment,
+                                        threshold=state.threshold)
         if state.model is None or result["ml"]["available"]:
-            await state.scan_cache.set(cache_key, result)
+            await state.scan_cache.set(cache_key, result, generation=generation)
         return result
 
-    result, coalesced = await state.in_flight.run(cache_key, scan_and_cache)
+    try:
+        result, coalesced = await state.in_flight.run((generation, cache_key), scan_and_cache)
+    except (ScanCapacityError, TimeoutError):
+        raise HTTPException(503, "The scanner is busy. Retry shortly.") from None
 
     state.latency.record(result["response_time_ms"])
 

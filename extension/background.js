@@ -3,7 +3,7 @@
  * in memory for the lifetime of the worker.
  */
 
-const API_BASE = "http://localhost:8000";
+const API_BASE = "http://127.0.0.1:8000";
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const MAX_ENTRIES = 500;
 const cache = new Map();
@@ -42,6 +42,9 @@ async function fetchScan(url, refresh) {
   const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    redirect: "error",
+    cache: "no-store",
+    credentials: "omit",
     body: JSON.stringify({ url }),
   });
   if (!response.ok) {

@@ -23,13 +23,15 @@ import re
 import socket
 import struct
 from collections import Counter
+from ipaddress import IPv6Address
 from urllib.parse import urlparse, unquote, parse_qsl, urlunparse
 
+import idna
 import tldextract
 
 # Offline suffix list: no network fetch at import time, and identical results on
 # every machine. Refresh deliberately with `tldextract --update`.
-_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), fallback_to_snapshot=True)
+_EXTRACT = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=(), fallback_to_snapshot=True)
 
 _VOWELS = set("aeiou")
 _LETTERS = set("abcdefghijklmnopqrstuvwxyz")
@@ -136,6 +138,49 @@ def canonicalize(url: str) -> str:
     return url
 
 
+def _host_and_port(authority: str) -> tuple[str, str]:
+    host_port = authority.rsplit("@", 1)[-1]
+    if host_port.startswith("["):
+        host, _, port = host_port[1:].partition("]")
+        return host, port.removeprefix(":")
+    host, _, port = host_port.partition(":")
+    return host, port
+
+
+def validate_scan_url(url: str) -> str:
+    """Accept HTTP(S) and bare hosts while rejecting ambiguous authorities."""
+    if not isinstance(url, str) or not 3 <= len(url) <= 2048:
+        raise ValueError("Enter an HTTP(S) URL between 3 and 2048 characters.")
+    if any(ord(char) < 32 or ord(char) == 127 or char == "\\" for char in url):
+        raise ValueError("URL contains a control character or backslash.")
+    trimmed = url.strip()
+    if any(char.isspace() for char in trimmed) or not trimmed:
+        raise ValueError("URL contains unencoded whitespace.")
+
+    try:
+        parsed = urlparse(canonicalize(trimmed))
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError
+        # Accessing port applies urllib's numeric and range validation.
+        if parsed.port == 0:
+            raise ValueError
+        authority = parsed.netloc.rsplit("@", 1)[-1]
+        if authority.endswith(":"):
+            raise ValueError
+        raw_host, _ = _host_and_port(parsed.netloc)
+        host = unquote(raw_host, errors="strict")
+        if authority.startswith("["):
+            suffix = authority.partition("]")[2]
+            if (suffix and not suffix.startswith(":")) or "%" in host or host != raw_host:
+                raise ValueError
+            IPv6Address(host)
+        else:
+            idna.encode(host, uts46=True, std3_rules=True)
+    except (ValueError, UnicodeError):
+        raise ValueError("Invalid HTTP(S) host or port.") from None
+    return trimmed
+
+
 def had_explicit_scheme(url: str) -> bool:
     return bool(_SCHEME_RE.match((url or "").strip()))
 
@@ -201,8 +246,8 @@ def extract_features(url: str) -> dict:
     path = parsed.path or ""
     query = parsed.query or ""
     fragment = parsed.fragment or ""
-    userinfo, _, hostport = netloc.rpartition("@")
-    host = hostport.split(":")[0]
+    userinfo, _, _ = netloc.rpartition("@")
+    host, port = _host_and_port(netloc)
     # `www.` is stripped before any host feature is computed. It is a historical
     # convention with no security meaning -- but in ISCX-URL-2016 it appears on
     # 34.2% of phishing rows and only 2.8% of benign ones, a 12x gap that is
@@ -221,13 +266,12 @@ def extract_features(url: str) -> dict:
     if host.lower().startswith("www."):
         host = host[4:]
         rebuilt_netloc = (f"{userinfo}@{host}" if userinfo else host)
-        if ":" in hostport:
-            rebuilt_netloc += ":" + hostport.split(":", 1)[1]
+        if port:
+            rebuilt_netloc += ":" + port
         full = urlunparse((parsed.scheme, rebuilt_netloc, path, parsed.params,
                            query, fragment))
         lower_full = full.lower()
     lower_host = host.lower()
-    port = hostport.split(":")[1] if ":" in hostport else ""
 
     try:
         ext = _EXTRACT(host)
@@ -270,7 +314,7 @@ def extract_features(url: str) -> dict:
     )
     f["host_max_consecutive_consonants"] = _longest_run(_CONSONANT_RUN_RE, host)
     f["host_longest_digit_run"] = _longest_run(_DIGIT_RUN_RE, host)
-    f["host_has_ip"] = int(bool(_IPV4_RE.match(host)))
+    f["host_has_ip"] = int(bool(_IPV4_RE.match(host)) or ":" in host)
     f["host_is_hex_ip"] = int(bool(_HEX_IP_RE.match(host)) or bool(_OCTAL_IP_RE.match(host)))
     f["host_has_port"] = int(bool(port))
     f["host_port_is_nonstandard"] = int(bool(port) and port not in ("80", "443"))
@@ -410,25 +454,35 @@ def decode_obfuscation(url: str) -> dict:
     forensics services both see the de-obfuscated host.
     """
     techniques_found: list[str] = []
-    cleaned = url or ""
-
-    decoded = unquote(cleaned)
-    if decoded != cleaned:
+    cleaned = (url or "").strip()
+    if _PERCENT_RE.search(cleaned):
         techniques_found.append("percent_encoding")
-        cleaned = decoded
 
-    parsed = urlparse(canonicalize(cleaned))
+    try:
+        parsed = urlparse(canonicalize(cleaned))
+    except ValueError:
+        return {"cleaned_url": cleaned, "obfuscation_techniques_found": techniques_found}
     netloc = parsed.netloc or ""
-    if "@" in netloc:
+    userinfo, separator, host_port = netloc.rpartition("@")
+    if separator:
         techniques_found.append("at_sign_trick")
-    host = netloc.split("@")[-1].split(":")[0]
+    raw_host, _ = _host_and_port(netloc)
+    host = raw_host
+    if "%" in host and not host_port.startswith("["):
+        try:
+            decoded_host = unquote(host, errors="strict")
+            idna.encode(decoded_host, uts46=True, std3_rules=True)
+            host = decoded_host
+        except (ValueError, UnicodeError):
+            pass
+    readable_host = host
 
-    hex_match = re.match(r"^0x([0-9a-fA-F]{1,8})$", host)
+    hex_match = re.match(r"^0x([0-9a-fA-F]{1,8})$", host, re.IGNORECASE)
     if hex_match:
         try:
             ip_int = int(hex_match.group(1), 16)
             readable_ip = socket.inet_ntoa(struct.pack("!I", ip_int))
-            cleaned = cleaned.replace(host, readable_ip, 1)
+            readable_host = readable_ip
             techniques_found.append(f"hex_encoded_ip ({host} -> {readable_ip})")
         except (struct.error, OSError):
             pass
@@ -439,7 +493,7 @@ def decode_obfuscation(url: str) -> dict:
             octets = [int(o, 8) for o in octal_match.groups()]
             if all(0 <= o <= 255 for o in octets):
                 readable_ip = ".".join(str(o) for o in octets)
-                cleaned = cleaned.replace(host, readable_ip, 1)
+                readable_host = readable_ip
                 techniques_found.append(f"octal_encoded_ip ({host} -> {readable_ip})")
         except ValueError:
             pass
@@ -449,13 +503,23 @@ def decode_obfuscation(url: str) -> dict:
     if "xn--" in host.lower():
         techniques_found.append("punycode_host")
 
+    if readable_host != raw_host:
+        # Replace the host in the authority. Preserve userinfo, path, query,
+        # fragment and percent-encoded delimiters in each of those components.
+        start = len(parsed.scheme) + 3 if had_explicit_scheme(cleaned) else 0
+        authority = f"{userinfo}{separator}{readable_host}{host_port[len(raw_host):]}"
+        cleaned = f"{cleaned[:start]}{authority}{cleaned[start + len(netloc):]}"
+
     return {"cleaned_url": cleaned, "obfuscation_techniques_found": techniques_found}
 
 
 def registered_domain(url: str) -> str:
     """Registered domain for a URL, used to group-split train/test in training."""
     try:
-        host = urlparse(canonicalize(url)).netloc.split("@")[-1].split(":")[0]
+        parsed = urlparse(canonicalize(url))
+        host, _ = _host_and_port(parsed.netloc)
+        if ":" in host:
+            return host.lower()
         ext = _EXTRACT(host)
         return ".".join(p for p in (ext.domain, ext.suffix) if p) or host.lower()
     except Exception:

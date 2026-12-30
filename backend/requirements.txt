@@ -14,3 +14,4 @@ dnspython>=2.6
 python-whois>=0.9
 RapidFuzz>=3.0
 tldextract>=5.1
+idna>=3

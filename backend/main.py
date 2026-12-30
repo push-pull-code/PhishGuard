@@ -7,6 +7,7 @@ Start with:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -51,6 +52,10 @@ METRICS_PATH = os.path.join(_PROJECT_ROOT, "ml", "artifacts", "metrics.json")
 
 CACHE_MAXSIZE = int(os.environ.get("CACHE_MAXSIZE", "2048"))
 CACHE_TTL_SECONDS = float(os.environ.get("CACHE_TTL_SECONDS", "3600"))
+MAX_CONCURRENT_SCANS = int(os.environ.get("MAX_CONCURRENT_SCANS", "4"))
+MAX_PENDING_SCANS = int(os.environ.get("MAX_PENDING_SCANS", "64"))
+if CACHE_MAXSIZE < 0 or CACHE_TTL_SECONDS < 0 or not 1 <= MAX_CONCURRENT_SCANS <= MAX_PENDING_SCANS:
+    raise ValueError("Invalid scan cache or concurrency settings")
 
 
 @asynccontextmanager
@@ -83,7 +88,8 @@ async def lifespan(app: FastAPI):
             logger.warning("Could not read metrics.json: %s", exc)
 
     app.state.scan_cache = LRUCache(maxsize=CACHE_MAXSIZE, ttl_seconds=CACHE_TTL_SECONDS)
-    app.state.in_flight = InFlightRegistry()
+    app.state.in_flight = InFlightRegistry(max_pending=MAX_PENDING_SCANS)
+    app.state.scan_slots = asyncio.Semaphore(MAX_CONCURRENT_SCANS)
     app.state.latency = LatencyRecorder(window=500)
     # WHOIS is blocking and has no async client worth using, so it gets a
     # bounded pool. Bounded, because an unbounded default pool lets a burst of
@@ -131,7 +137,8 @@ app.add_middleware(
 
 @app.middleware("http")
 async def timing_middleware(request: Request, call_next):
-    local = is_loopback(request) and request.url.hostname in _LOCAL_HOSTS
+    host = request.headers.get("host", "").partition(":")[0].lower()
+    local = is_loopback(request) and host in _LOCAL_HOSTS
     if request.method != "OPTIONS" and (request.app.state.api_token or not local):
         if not has_api_token(request):
             return JSONResponse({"detail": "Authentication required"}, status_code=401,
@@ -140,6 +147,8 @@ async def timing_middleware(request: Request, call_next):
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.2f}"
+    if request.method == "POST" and request.scope["path"].startswith("/scan"):
+        response.headers["Cache-Control"] = "no-store"
     return response
 
 

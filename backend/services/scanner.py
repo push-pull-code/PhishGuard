@@ -20,7 +20,7 @@ from typing import Literal, get_args
 from urllib.parse import urlparse
 
 from ml.feature_extractor import (canonicalize, decode_obfuscation,
-                                  extract_features)
+                                  extract_features, validate_scan_url)
 
 from .domain_intel import (detect_typosquatting, get_dns_records, get_whois_info,
                            public_registered_domain)
@@ -125,11 +125,12 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
     started = time.perf_counter()
     timings: dict[str, float] = {}
 
+    url = validate_scan_url(url)
     obfuscation = decode_obfuscation(url)
     cleaned_url = canonicalize(obfuscation["cleaned_url"])
 
     t0 = time.perf_counter()
-    confidence, features = predict(cleaned_url, model, feature_order)
+    confidence, features = await asyncio.to_thread(predict, cleaned_url, model, feature_order)
     timings["model_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
     parsed = urlparse(cleaned_url)
