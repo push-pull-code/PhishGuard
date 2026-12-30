@@ -89,3 +89,17 @@ def test_scan_view_renders_a_verdict_without_touching_the_network():
         app = run_view("scan_view.py")
     assert_clean(app, "scan_view.py")
     assert app.title, "scan_view rendered no title"
+
+
+def test_offline_scan_never_probes_a_configured_remote_api(monkeypatch):
+    from app import engine
+
+    scanner = engine.ScanEngine(api_base="https://api.example.test")
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("Offline mode attempted a remote API request")
+
+    monkeypatch.setattr(engine.httpx, "get", unexpected_request)
+    monkeypatch.setattr(scanner, "_scan_locally", lambda url, sources: {"url": url})
+    scanner.enrichment_sources()
+    assert scanner.scan("https://example.test")["url"] == "https://example.test"

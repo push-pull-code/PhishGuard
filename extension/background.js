@@ -66,22 +66,24 @@ async function scan(url, { refresh = false } = {}) {
   }
 
   const pending = inFlight.get(url);
-  if (pending) {
+  if (pending && (!refresh || pending.refresh)) {
     stats.coalesced += 1;
-    return { ...(await pending), coalescedInExtension: true };
+    return { ...(await pending.promise), coalescedInExtension: true };
   }
 
   const generation = cacheGeneration;
   const promise = fetchScan(url, refresh)
     .then((result) => {
-      if (generation === cacheGeneration) saveResult(url, result);
+      if (generation === cacheGeneration && inFlight.get(url)?.promise === promise) {
+        saveResult(url, result);
+      }
       return result;
     })
     .finally(() => {
-      if (inFlight.get(url) === promise) inFlight.delete(url);
+      if (inFlight.get(url)?.promise === promise) inFlight.delete(url);
     });
 
-  inFlight.set(url, promise);
+  inFlight.set(url, { promise, refresh });
   stats.network += 1;
   return promise;
 }

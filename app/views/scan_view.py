@@ -68,11 +68,6 @@ target = st.session_state.scan_url.strip()
 if not target:
     st.stop()
 
-status = engine.status()
-if status.mode == "unavailable":
-    st.error(status.detail, icon=":material/error:")
-    st.stop()
-
 with st.spinner("Analyzing URL..."):
     try:
         result = engine.scan(target, refresh=refresh, enrichment=enrichment if submitted else ())

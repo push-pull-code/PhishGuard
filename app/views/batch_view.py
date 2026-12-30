@@ -24,18 +24,9 @@ from ml.palette import INK_SECONDARY, SERIES, STATUS, SURFACE, plotly_layout
 from streamlit_app import get_engine
 
 engine = get_engine()
-status = engine.status()
 
 st.title("Bulk scan")
-st.caption(
-    "Paste up to 50 URLs. Network lookups are off by default so a batch returns "
-    "in about a second instead of a minute -- the single-URL view is where the "
-    "live DNS, WHOIS and reputation evidence lives."
-)
-
-if status.mode == "unavailable":
-    st.error(status.detail, icon=":material/error:")
-    st.stop()
+st.caption("Analyze up to 50 URLs. External lookups are off by default.")
 
 DEFAULT = """https://www.google.com/
 https://github.com/push-pull-code/PhishGuard

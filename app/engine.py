@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class EngineStatus:
-    mode: str                       # "api" | "local" | "unavailable"
+    mode: str                       # "api" or "local"
     detail: str
     model_loaded: bool = False
     feature_count: int = 0
@@ -122,8 +122,10 @@ class ScanEngine:
 
     # -- mode detection ---------------------------------------------------- #
 
-    def _api_health(self) -> dict | None:
+    def _api_health(self, *, allow_remote: bool = False) -> dict | None:
         if not (self.api_base and self.prefer_api):
+            return None
+        if not self._local_api and not allow_remote:
             return None
         try:
             response = httpx.get(f"{self.api_base}/health/", headers=self._api_headers,
@@ -154,6 +156,7 @@ class ScanEngine:
                 model_loaded=bool(health["model_loaded"]),
                 feature_count=health.get("features", 0),
                 api_base=self.api_base,
+                warnings=[] if health["model_loaded"] else ["The API has no verified model loaded."],
             )
 
         model_loaded = self.model is not None
@@ -174,7 +177,7 @@ class ScanEngine:
              enrichment: Collection[EnrichmentSource] = ()) -> dict:
         """Scan locally or through the API with the requested enrichment."""
         started = time.perf_counter()
-        if (self._local_api or enrichment) and self._api_health() is not None:
+        if self._api_health(allow_remote=bool(enrichment)) is not None:
             try:
                 return self._scan_via_api(url, refresh, enrichment)
             except httpx.RequestError:
@@ -184,6 +187,8 @@ class ScanEngine:
                 result.setdefault("warnings", []).append("API connection failed. Scanned locally.")
                 return result
 
+        if enrichment and self.api_base and self.prefer_api and not self._local_api:
+            raise RuntimeError("The configured remote API is unavailable.")
         if set(enrichment).difference(self._local_sources):
             raise ValueError("Requested enrichment is unavailable on this instance.")
         result = self._scan_locally(url, enrichment)

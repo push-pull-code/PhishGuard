@@ -76,10 +76,8 @@ def main() -> None:
         status = engine.status()
         if status.mode == "api":
             st.success(f"**API mode** · `{status.api_base}`", icon=":material/cloud_done:")
-        elif status.mode == "local":
-            st.info("**Local mode** · in-process", icon=":material/computer:")
         else:
-            st.error("**No model loaded**", icon=":material/error:")
+            st.info("**Local mode** · in-process", icon=":material/computer:")
         st.caption(status.detail)
 
         for warning in status.warnings:
