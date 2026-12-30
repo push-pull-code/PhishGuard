@@ -27,9 +27,9 @@ run `python ml/download_data.py --source urlhaus`. The OpenPhish download
 requires explicitly selecting `--source openphish`. Neither download is
 part of installing or running the scanner.
 
-The historical ISCX snapshot is pending a private review for credential-shaped
-URL content. Keep any assessment private. URLs in phishing corpora are data
-for analysis and must not be opened during training or evaluation.
+Historical URL snapshots require a private data-handling review. Use URLs
+in phishing corpora as text input for analysis and keep any sensitive
+findings in a private report. [Release status](RELEASE_READINESS.md)
 
 ## Train and load a model locally
 
