@@ -669,7 +669,7 @@ def collect_data_hashes(data_dir: str) -> dict[str, str]:
 
 def matrix_cache_key(data_hashes: dict[str, str]) -> str:
     fingerprint = hashlib.sha256(json.dumps(data_hashes, sort_keys=True).encode())
-    for source in (Path(__file__), Path(__file__).with_name("feature_extractor.py")):
+    for source in (Path(__file__), Path(__file__).resolve().parents[1] / "phishguard_triage" / "_features.py"):
         fingerprint.update(source.read_bytes())
     for dependency in ("numpy", "pandas", "tldextract", "idna"):
         fingerprint.update(f"{dependency}=={version(dependency)}\n".encode())

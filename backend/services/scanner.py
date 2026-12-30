@@ -17,10 +17,9 @@ import os
 import time
 from collections.abc import Collection
 from typing import Literal, get_args
-from urllib.parse import urlparse
 
-from ml.feature_extractor import (canonicalize, decode_obfuscation,
-                                  extract_features, validate_scan_url)
+from phishguard_triage._features import extract_features
+from phishguard_triage._local import prepare_url, top_signals
 
 from .domain_intel import (detect_typosquatting, get_dns_records, get_whois_info,
                            public_registered_domain)
@@ -53,41 +52,6 @@ def configured_enrichment() -> tuple[EnrichmentSource, ...]:
 # in; 0.5 is what is left when nothing did, and 0.5 is a default rather than a
 # decision: the midpoint of a probability nobody calibrated to be read that way.
 DEFAULT_THRESHOLD = 0.5
-
-# Plain-language readings for the features that most often drive a verdict. The
-# ensemble spans 135 dimensions and has no readable decision path, so the UI
-# surfaces which *inputs* were unusual instead of inventing an explanation.
-SIGNAL_LABELS = {
-    "tld_is_suspicious": "Top-level domain is over-represented in abuse reports",
-    "host_has_ip": "Host is a raw IP address rather than a domain name",
-    "host_is_hex_ip": "Host is an obfuscated (hex or octal) IP address",
-    "brand_in_subdomain": "A well-known brand name appears in the subdomain",
-    "brand_in_path": "A well-known brand name appears in the URL path",
-    "tld_in_subdomain": "A TLD-like label is buried inside the subdomain",
-    "is_shortener": "URL uses a link shortener",
-    "host_has_punycode": "Host uses punycode (possible homograph attack)",
-    "host_has_at": "URL contains an @ sign before the host",
-    "has_redirect_param": "URL carries a redirect parameter",
-    "path_ext_is_executable": "Path points at an executable file",
-    "query_has_base64ish": "Query string carries base64-like data",
-    "subdomain_depth": "Unusually deep subdomain nesting",
-    "num_percent_encodings": "Heavy percent-encoding in the URL",
-    "host_has_ip_address": "Host is a raw IP address",
-}
-
-# Features whose mere presence means nothing; only an unusual magnitude does.
-_MAGNITUDE_FLOORS = {"subdomain_depth": 3, "num_percent_encodings": 3}
-
-
-def top_signals(features: dict, limit: int = 6) -> list[dict]:
-    signals = []
-    for name, explanation in SIGNAL_LABELS.items():
-        value = features.get(name, 0)
-        if value and value >= _MAGNITUDE_FLOORS.get(name, 1):
-            signals.append({"feature": name, "value": float(value),
-                            "explanation": explanation})
-    return signals[:limit]
-
 
 async def _with_budget(awaitable, budget: float, fallback: dict, label: str) -> dict:
     """Await with a timeout, degrading to `fallback` rather than failing the scan."""
@@ -125,17 +89,13 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
     started = time.perf_counter()
     timings: dict[str, float] = {}
 
-    url = validate_scan_url(url)
-    obfuscation = decode_obfuscation(url)
-    cleaned_url = canonicalize(obfuscation["cleaned_url"])
+    url, cleaned_url, parsed, domain, obfuscation = prepare_url(url)
 
     t0 = time.perf_counter()
     confidence, features = await asyncio.to_thread(predict, cleaned_url, model, feature_order)
     timings["model_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
-    parsed = urlparse(cleaned_url)
     host = parsed.hostname or ""
-    domain = host[4:] if host.startswith("www.") else host
     threat_intel = {}
     forensics = {
         "whois": {"available": False, "note": "not requested"},
@@ -186,7 +146,7 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
         "url": url,
         "cleaned_url": cleaned_url,
         "domain": domain,
-        "obfuscation_found": obfuscation["obfuscation_techniques_found"],
+        "obfuscation_found": obfuscation,
         "ml": {
             "available": confidence is not None,
             "is_phishing": confidence >= threshold if confidence is not None else None,
