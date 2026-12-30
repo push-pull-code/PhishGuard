@@ -86,7 +86,7 @@ with st.spinner("Analyzing URL..."):
 
 final = result.get("final", {})
 ml = result.get("ml", {})
-level = final.get("threat_level", "safe")
+level = final.get("threat_level", "indeterminate")
 
 verdict_card(level, final.get("score", 0), ml.get("confidence"))
 
@@ -106,8 +106,9 @@ st.divider()
 left, right = st.columns([1, 1.45])
 
 with left:
-    st.plotly_chart(risk_gauge(final.get("score", 0), level),
-                    use_container_width=True, key="gauge")
+    if level != "indeterminate":
+        st.plotly_chart(risk_gauge(final.get("score", 0), level),
+                        use_container_width=True, key="gauge")
     figure = contributions_chart(final.get("score_contributions", {}),
                                  final.get("forensic_penalty", 0.0))
     if figure is not None:

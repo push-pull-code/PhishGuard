@@ -58,6 +58,13 @@ const THREAT_STYLES = {
     label: "text-red-400",
     score: "text-red-300",
   },
+  indeterminate: {
+    icon: "?",
+    border: "border-slate-700",
+    bg: "bg-slate-800/60",
+    label: "text-slate-300",
+    score: "text-slate-300",
+  },
 };
 
 /* ------------------------------------------------------------------ */
@@ -89,7 +96,7 @@ function readResult(data) {
   const ml = data.ml || {};
   const forensics = data.forensics || {};
   return {
-    level: final.threat_level || "safe",
+    level: Object.hasOwn(THREAT_STYLES, final.threat_level) ? final.threat_level : "indeterminate",
     score: Number.isFinite(final.score) ? final.score : 0,
     reasons: Array.isArray(final.reasons) ? final.reasons : [],
     confidence: Number.isFinite(ml.confidence) ? ml.confidence : null,
@@ -128,17 +135,17 @@ function addTile(label, value, warn) {
 
 function renderResult(data) {
   const r = readResult(data);
-  const style = THREAT_STYLES[r.level] || THREAT_STYLES.safe;
+  const style = THREAT_STYLES[r.level];
 
   els.threatBadge.className = `rounded-xl p-4 mb-3 border ${style.border} ${style.bg}`;
   els.threatIcon.textContent = style.icon;
   els.threatLabel.textContent = r.level.toUpperCase();
   els.threatLabel.className = `text-sm font-bold uppercase tracking-wider ${style.label}`;
-  els.threatScore.textContent = `${r.score}/100`;
+  els.threatScore.textContent = r.level === "indeterminate" ? "—" : `${r.score}/100`;
   els.threatScore.className = `text-2xl font-bold ${style.score}`;
   els.confidence.textContent =
     r.confidence === null
-      ? "Model unavailable — verdict from threat intelligence only"
+      ? "Model unavailable. Only non-model evidence was considered."
       : `ML ensemble confidence: ${(r.confidence * 100).toFixed(1)}%`;
 
   els.reasons.textContent = "";

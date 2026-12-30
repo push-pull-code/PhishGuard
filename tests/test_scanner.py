@@ -53,8 +53,19 @@ class TestScanShape:
     def test_works_without_a_model(self, offline):
         """A missing model must degrade to threat-intel-only, not crash."""
         result = run(scanner.perform_scan("https://example.com/", model=None))
-        assert result["ml"]["confidence"] == 0.0
-        assert result["final"]["threat_level"] in ("safe", "suspicious", "malicious")
+        assert result["ml"]["confidence"] is None
+        assert result["ml"]["available"] is False
+        assert result["ml"]["is_phishing"] is None
+        assert result["final"]["threat_level"] == "indeterminate"
+
+    def test_invalid_prediction_never_becomes_a_safe_verdict(self):
+        class BrokenModel:
+            def predict_proba(self, inputs):
+                return [[float("nan"), float("nan")]]
+
+        result = run(scanner.perform_scan("https://example.com/", model=BrokenModel()))
+        assert result["ml"]["confidence"] is None
+        assert result["final"]["threat_level"] == "indeterminate"
 
     def test_domain_strips_www(self, offline):
         result = run(scanner.perform_scan("https://www.example.com/path"))
@@ -102,7 +113,7 @@ class TestDegradation:
                             lambda d: {"available": False, "domain_age_days": None})
 
         result = run(scanner.perform_scan("https://example.com/", enrichment=("virustotal",)))
-        assert result["final"]["threat_level"] in ("safe", "suspicious", "malicious")
+        assert result["final"]["threat_level"] == "indeterminate"
 
     def test_default_avoids_all_lookups(self, monkeypatch):
         called = []

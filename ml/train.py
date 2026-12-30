@@ -35,6 +35,7 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 
 import joblib
 import numpy as np
@@ -60,6 +61,7 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend"))
 from services.threat_intel import SAFE_MAX  # noqa: E402
 from ml.estimators import SubsampledClassifier  # noqa: E402
+from ml.model_bundle import write_model_manifest  # noqa: E402
 from ml.feature_extractor import (FEATURE_NAMES, extract_features,  # noqa: E402
                                   registered_domain)
 
@@ -801,6 +803,7 @@ def main() -> None:
             "operating_threshold": headline_threshold,
             "max_false_positive_rate": MAX_FALSE_POSITIVE_RATE,
         }, fh, indent=2)
+    write_model_manifest(Path(MODEL_OUTPUT_PATH), Path(FEATURES_JSON_PATH))
 
     metrics = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),

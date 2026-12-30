@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import time
 from collections.abc import Collection
@@ -100,18 +101,21 @@ async def _with_budget(awaitable, budget: float, fallback: dict, label: str) -> 
         return {**fallback, "error": "lookup_failed"}
 
 
-def predict(url: str, model, feature_order: list[str] | None = None) -> tuple[float, dict]:
+def predict(url: str, model, feature_order: list[str] | None = None) -> tuple[float | None, dict]:
     """Model probability for a URL, plus the feature dict it was computed from."""
     features = extract_features(url)
     if model is None:
-        return 0.0, features
+        return None, features
     order = feature_order or list(features.keys())
     try:
         vector = [[float(features.get(name, 0.0)) for name in order]]
-        return float(model.predict_proba(vector)[0][1]), features
+        confidence = float(model.predict_proba(vector)[0][1])
+        if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+            raise ValueError("Model returned an invalid score")
+        return confidence, features
     except Exception as exc:
-        logger.error("Model inference failed: %s", exc)
-        return 0.0, features
+        logger.error("Model inference failed (%s)", type(exc).__name__)
+        return None, features
 
 
 async def perform_scan(url: str, model=None, feature_order: list[str] | None = None,
@@ -183,8 +187,9 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
         "domain": domain,
         "obfuscation_found": obfuscation["obfuscation_techniques_found"],
         "ml": {
-            "is_phishing": confidence >= threshold or final["threat_level"] == "malicious",
-            "confidence": round(confidence, 4),
+            "available": confidence is not None,
+            "is_phishing": confidence >= threshold if confidence is not None else None,
+            "confidence": round(confidence, 4) if confidence is not None else None,
             "threshold": threshold,
             "model_type": type(model).__name__ if model is not None else None,
             "features_used": len(feature_order or features),

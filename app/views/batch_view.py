@@ -111,7 +111,7 @@ columns[3].metric("✅ Safe", int(counts.get("safe", 0)))
 left, right = st.columns([1, 1.3])
 
 with left:
-    order = ["safe", "suspicious", "malicious", "error"]
+    order = ["safe", "suspicious", "malicious", "indeterminate", "error"]
     present = [v for v in order if v in counts.index]
     figure = go.Figure(go.Bar(
         x=[v.title() for v in present], y=[int(counts[v]) for v in present],

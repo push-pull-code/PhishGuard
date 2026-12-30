@@ -206,7 +206,7 @@ SAFE_MAX = 35
 SUSPICIOUS_MAX = 65
 
 
-def combine_final_score(ml_confidence: float, threat_intel: dict,
+def combine_final_score(ml_confidence: float | None, threat_intel: dict,
                         forensics: dict | None = None,
                         threshold: float = 0.5) -> dict:
     """Blend model probability, reputation feeds and domain forensics into 0-100.
@@ -220,13 +220,16 @@ def combine_final_score(ml_confidence: float, threat_intel: dict,
     reasons: list[str] = []
     contributions: dict[str, float] = {}
 
-    weighted_sum = _WEIGHTS["model"] * ml_confidence
-    weight_total = _WEIGHTS["model"]
-    contributions["model"] = round(_WEIGHTS["model"] * ml_confidence * 100, 1)
-    # Same threshold the verdict uses, so the explanation cannot disagree with
-    # the flag it is explaining.
-    if ml_confidence >= threshold:
-        reasons.append(f"ML ensemble flagged this URL ({ml_confidence:.1%} confidence)")
+    weighted_sum = 0.0
+    weight_total = 0.0
+    if ml_confidence is None:
+        reasons.append("Model unavailable. The result uses the available non-model evidence.")
+    else:
+        weight_total = _WEIGHTS["model"]
+        weighted_sum = weight_total * ml_confidence
+        contributions["model"] = round(weighted_sum * 100, 1)
+        if ml_confidence >= threshold:
+            reasons.append(f"ML ensemble flagged this URL ({ml_confidence:.1%} confidence)")
 
     vt = threat_intel.get("virustotal", {})
     if vt.get("available") and vt.get("total_engines", 0) > 0:
@@ -260,7 +263,7 @@ def combine_final_score(ml_confidence: float, threat_intel: dict,
         if pt.get("is_phish"):
             reasons.append("PhishTank: community-verified phishing URL")
 
-    base_score = weighted_sum / weight_total if weight_total else ml_confidence
+    base_score = weighted_sum / weight_total if weight_total else 0.0
 
     # Forensic penalties are additive on top of the normalised base, because
     # they are independent corroborating evidence rather than another opinion
@@ -298,7 +301,7 @@ def combine_final_score(ml_confidence: float, threat_intel: dict,
     score = max(0, min(100, int(round((base_score + penalty) * 100))))
 
     if score <= SAFE_MAX:
-        level = "safe"
+        level = "safe" if ml_confidence is not None else "indeterminate"
     elif score <= SUSPICIOUS_MAX:
         level = "suspicious"
     else:

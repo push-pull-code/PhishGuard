@@ -18,7 +18,7 @@ import os
 from datetime import datetime, timezone
 from functools import lru_cache
 
-import Levenshtein
+from rapidfuzz.distance import Levenshtein
 import dns.asyncresolver
 import dns.exception
 import dns.resolver
@@ -31,7 +31,7 @@ _PROJECT_ROOT = os.path.dirname(os.path.dirname(_SERVICE_DIR))
 _TRANCO_PATH = os.path.join(_PROJECT_ROOT, "ml", "data", "tranco_top1m.csv")
 _TOP_N = 10_000
 
-_EXTRACT = tldextract.TLDExtract(suffix_list_urls=(), fallback_to_snapshot=True)
+_EXTRACT = tldextract.TLDExtract(cache_dir=None, suffix_list_urls=(), fallback_to_snapshot=True)
 
 # Fallback when the Tranco CSV is absent (fresh clone without the datasets).
 # Small, but it covers the brands actually impersonated in phishing campaigns.
@@ -145,7 +145,7 @@ def get_whois_info(domain: str) -> dict:
     """Blocking WHOIS lookup. Call through `run_in_executor`, never directly."""
     try:
         import whois
-        record = whois.whois(domain)
+        record = whois.whois(domain, timeout=3)
         created = record.creation_date
         if isinstance(created, list):
             created = created[0] if created else None
@@ -171,9 +171,9 @@ def get_whois_info(domain: str) -> dict:
             "country": getattr(record, "country", None),
         }
     except Exception as exc:
-        logger.info("WHOIS lookup failed for %s: %s", domain, exc)
+        logger.info("WHOIS lookup failed (%s)", type(exc).__name__)
         return {"available": False, "registrar": None, "creation_date": None,
-                "domain_age_days": None, "is_newly_registered": False, "error": str(exc)}
+                "domain_age_days": None, "is_newly_registered": False, "error": "lookup_failed"}
 
 
 # --------------------------------------------------------------------------- #

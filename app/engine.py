@@ -35,12 +35,12 @@ for path in (_ROOT, os.path.join(_ROOT, "backend")):
 
 from services.scanner import (DEFAULT_THRESHOLD, ENRICHMENT_SOURCES, EnrichmentSource,
                               configured_enrichment)  # noqa: E402
+from ml.model_bundle import ModelBundleError, load_verified_model  # noqa: E402
 
-MODEL_PATH = os.path.join(_ROOT, "ml", "model.pkl")
-FEATURES_PATH = os.path.join(_ROOT, "ml", "features.json")
 METRICS_PATH = os.path.join(_ROOT, "ml", "artifacts", "metrics.json")
 DEFAULT_API = "http://127.0.0.1:8000"
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -58,27 +58,12 @@ class EngineStatus:
 # --------------------------------------------------------------------------- #
 
 def load_model():
-    """Load the ensemble, its feature order and its threshold.
-
-    Returns `(model, feature_order, threshold)`. The threshold comes out of
-    `features.json` rather than being a constant here because it is fitted
-    alongside the model -- retrain on different data and the point that meets
-    the false-positive ceiling moves. A stale hardcoded 0.5 next to a model
-    chosen for 0.6 would silently report a different verdict than the one the
-    metrics describe.
-    """
-    if not os.path.isfile(MODEL_PATH):
+    """Load the verified local model, or return the degraded-mode contract."""
+    try:
+        return load_verified_model()
+    except ModelBundleError as exc:
+        logger.warning("Model unavailable. %s", exc)
         return None, [], DEFAULT_THRESHOLD
-    import joblib
-    model = joblib.load(MODEL_PATH)
-    order: list[str] = []
-    threshold = DEFAULT_THRESHOLD
-    if os.path.isfile(FEATURES_PATH):
-        with open(FEATURES_PATH, encoding="utf-8") as fh:
-            contract = json.load(fh)
-        order = contract.get("features", [])
-        threshold = float(contract.get("operating_threshold", DEFAULT_THRESHOLD))
-    return model, order, threshold
 
 
 def load_metrics() -> dict:
@@ -171,26 +156,16 @@ class ScanEngine:
                 api_base=self.api_base,
             )
 
-        if self.model is not None:
-            if not self.feature_order:
-                warnings.append("features.json is missing; feature order falls back "
-                                "to extractor order, which may not match the model.")
-            return EngineStatus(
-                mode="local",
-                detail="No backend reachable, so the demo is running the identical "
-                       "pipeline in-process. Everything works; the server-side "
-                       "cache and coalescing counters are the only things missing.",
-                model_loaded=True,
-                feature_count=len(self.feature_order),
-                warnings=warnings,
-            )
-
+        model_loaded = self.model is not None
+        if not model_loaded:
+            warnings.append("No verified model is installed. Heuristics remain available. "
+                            "Scans with insufficient evidence are indeterminate.")
         return EngineStatus(
-            mode="unavailable",
-            detail="No backend is reachable and ml/model.pkl is missing. "
-                   "Run `python ml/train.py` to train the ensemble, or start the "
-                   "API with `python backend/main.py`.",
-            warnings=["Scanning is disabled until a model exists."],
+            mode="local",
+            detail="The scanner is running in this process.",
+            model_loaded=model_loaded,
+            feature_count=len(self.feature_order),
+            warnings=warnings,
         )
 
     # -- scanning ---------------------------------------------------------- #
@@ -228,8 +203,6 @@ class ScanEngine:
 
     def _scan_locally(self, url: str, enrichment: Collection[EnrichmentSource]) -> dict:
         from services.scanner import perform_scan
-        if self.model is None:
-            raise RuntimeError("No model available. Run `python ml/train.py` first.")
         payload = asyncio.run(perform_scan(
             url, model=self.model, feature_order=self.feature_order,
             executor=self._executor, enrichment=enrichment,

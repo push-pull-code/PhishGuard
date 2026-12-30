@@ -9,9 +9,7 @@ router = APIRouter(prefix="/health", tags=["Health"])
 async def health_check(request: Request):
     """Readiness, not just liveness.
 
-    Reports whether the model actually loaded, so a container that came up
-    without `model.pkl` is visibly degraded instead of quietly answering every
-    scan with a 0.0 confidence score.
+    Reports whether a verified model is available to score requests.
     """
     state = request.app.state
     model_ready = getattr(state, "model", None) is not None

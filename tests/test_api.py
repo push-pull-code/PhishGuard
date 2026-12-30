@@ -71,9 +71,9 @@ class TestScan:
         which never existed, so every site rendered as SAFE 0/100."""
         body = client.post("/scan/", json={"url": "https://example.com/"}).json()
         assert "threat_score" not in body
-        assert body["final"]["threat_level"] in ("safe", "suspicious", "malicious")
+        assert body["final"]["threat_level"] in ("safe", "suspicious", "malicious", "indeterminate")
         assert isinstance(body["final"]["score"], int)
-        assert isinstance(body["ml"]["confidence"], float)
+        assert body["ml"]["available"] == isinstance(body["ml"]["confidence"], float)
 
     def test_bare_url_is_canonicalised(self, client):
         body = client.post("/scan/", json={"url": "example.com"}).json()

@@ -3,14 +3,11 @@
 **ML-powered phishing URL detection — a soft-voting ensemble, live threat intelligence, and an evaluation that tries hard to disprove itself.**
 
 [![Streamlit](https://img.shields.io/badge/demo-Streamlit-ff4b4b)](docs/DEMO.md)
-[![Tests](https://img.shields.io/badge/tests-209%20passing-1baf7a)](tests/)
 [![Python](https://img.shields.io/badge/python-3.12-2a78d6)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-MIT-898781)](#license)
 
-PhishGuard scores a URL **before the browser is allowed to fetch it**. That one
-constraint shapes everything: no page content, no screenshots, no redirect
-following — only the URL string, plus whatever live intelligence can be
-gathered about its domain inside a few hundred milliseconds.
+PhishGuard triages a URL without visiting it. The default scan uses the URL
+string and local evidence. DNS, WHOIS and reputation lookups are opt-in. The
+Chrome extension can inspect the active tab when the popup is opened.
 
 | | |
 |---|---|
@@ -94,6 +91,10 @@ matching the version the tests cover.
 
 ## Results
 
+These are historical results for the model and corpus from revision
+`2b2b6b0`. The raw data and trained weights are excluded from new checkouts.
+See [Data and models](docs/DATA_AND_MODELS.md) for provenance and local setup.
+
 Measured on a **grouped split** — no registered domain appears in both halves,
 so every test URL is on a host the model has never seen. That is the situation
 the extension is actually in: a phishing domain registered an hour ago.
@@ -156,19 +157,33 @@ cd PhishGuard
 pip install -r requirements.txt
 ```
 
-**The demo, with no setup at all** — `model.pkl` ships in the repo:
+**The demo** runs offline. A fresh checkout can show heuristic evidence,
+feature exploration and the historical report. Install a verified local model
+for ML scores.
 
 ```bash
-streamlit run app/streamlit_app.py          # → http://localhost:8501
+streamlit run app/streamlit_app.py --server.address 127.0.0.1
 ```
 
 **With the API**, to see the server-side cache and request coalescing live:
 
 ```bash
-cp backend/.env.example backend/.env        # optional: add a VirusTotal key
-python backend/main.py                      # terminal 1 → :8000
-streamlit run app/streamlit_app.py          # terminal 2 → :8501
+python backend/main.py                      # terminal 1, http://127.0.0.1:8000
+streamlit run app/streamlit_app.py --server.address 127.0.0.1
 ```
+
+Run an offline scan against the API:
+
+```bash
+curl --json '{"url":"https://example.org/account"}' http://127.0.0.1:8000/scan/
+```
+
+Use `backend/.env.example` for optional configuration. An external source must
+be enabled on the server and selected in the scan request or demo. DNS receives
+the hostname, WHOIS receives the registered domain and selected reputation
+providers can receive eligible URLs. The scanner skips reputation lookups for
+URLs with user information, queries or fragments, and skips external
+enrichment for non-public hosts.
 
 **The extension:** `chrome://extensions` → Developer mode → *Load unpacked* →
 select `extension/`. It needs the API running on `localhost:8000`.
@@ -176,36 +191,24 @@ select `extension/`. It needs the API running on `localhost:8000`.
 **The tests:**
 
 ```bash
-pytest                                      # 209 tests, no network required
+python -m pip install pytest
+python -m pytest
+node --test tests/test_extension.cjs
 ```
 
 ### Retraining
 
-```bash
-python ml/download_data.py     # fetches URLhaus + OpenPhish; the rest is in-repo
-python ml/train.py             # ~25 min → model.pkl, features.json, metrics.json
-python ml/evaluate.py          # → docs/charts/*.png
-python ml/ablation.py          # → the leakage ladder above
-python ml/leak_probe.py        # → what the old feature set was really reading
-python ml/bench_latency.py --network   # → measured scan latency
-```
+Use [Data and models](docs/DATA_AND_MODELS.md) to prepare authorized input
+snapshots and train a local model. `python ml/bench_latency.py` benchmarks
+local inference when a verified model is installed.
 
 ---
 
 ## Deploying the demo
 
-The demo runs with or without a backend. Without one it imports
-`services.scanner` and runs the identical pipeline in-process, which is what
-makes it deployable as a single Streamlit Community Cloud app:
-
-1. Fork this repo.
-2. [share.streamlit.io](https://share.streamlit.io) → **New app** → point it at
-   your fork.
-3. Main file path: `app/streamlit_app.py`. Nothing else to configure —
-   `requirements.txt` and `.streamlit/config.toml` are already in place.
-
-The 60MB `model.pkl` is a plain git object, not LFS, precisely so this works.
-[Deployment notes →](docs/DEMO.md#deploying-to-streamlit-cloud)
+Run `app/streamlit_app.py` with the root `requirements.txt`. A managed
+deployment starts in heuristic mode until its operator supplies a verified
+model with deployment rights. [Deployment notes](docs/DEMO.md#deploying-to-streamlit-cloud)
 
 ---
 
@@ -231,8 +234,8 @@ ml/
   baseline_v1.py        the frozen 36-feature extractor, for that reproduction
   bench_latency.py      offline / cached / cold-with-network, measured
   evaluate.py           every chart in these docs
-extension/      MV3 service worker: IndexedDB cache + in-flight dedup
-tests/          209 tests
+extension/      MV3 service worker with an in-memory URL cache
+tests/          Python tests and browser service worker contract tests
 docs/           report, architecture, features, design, PRD, roadmap
 ```
 
@@ -265,7 +268,7 @@ claim here rests on a number you cannot regenerate.
 | 96.7% precision / 96.7% F1 | [ml/model_report.json](ml/model_report.json) | Real, and real about a 1:1 random split. Reproduced at 95.2% by [ml/ablation.py](ml/ablation.py); the grouped-split figure is **85.3%** |
 | FastAPI, async DNS · WHOIS · VirusTotal · URLhaus · PhishTank | [backend/](backend/) | All five, each concurrent and each optional |
 | ~400ms average response | [ml/bench_latency.py](ml/bench_latency.py) | **Not confirmed here.** Offline pipeline is 37ms; a cache hit is <0.1ms; a cold scan with every feed unreachable is 2.5s of timeouts. A representative figure needs working credentials — [detail](docs/REPORT.md#10-performance) |
-| MV3 extension, IndexedDB cache, in-flight dedup, server-side LRU | [extension/background.js](extension/background.js), [backend/services/cache.py](backend/services/cache.py) | All four |
+| URL-scoped caching and in-flight deduplication | [extension/background.js](extension/background.js), [backend/services/cache.py](backend/services/cache.py) | In-memory caches in the extension worker and API |
 
 The two rows that do not simply say "yes" are the interesting ones, and
 [the report](docs/REPORT.md) is mostly about the second of them.
@@ -288,4 +291,5 @@ The two rows that do not simply say "yes" are the interesting ones, and
 
 ## License
 
-MIT.
+Code licensing and third-party redistribution rights are under review.
+See [Data and models](docs/DATA_AND_MODELS.md).

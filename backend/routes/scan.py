@@ -32,8 +32,10 @@ class BatchRequest(BaseModel):
 
 
 class MLResult(BaseModel):
-    is_phishing: bool
-    confidence: float
+    available: bool
+    is_phishing: bool | None
+    confidence: float | None
+    threshold: float
     model_type: str | None = None
     features_used: int = 0
     top_signals: list[dict[str, Any]] = []
@@ -99,7 +101,8 @@ async def scan_url(payload: ScanRequest, request: Request,
                                     executor=state.executor,
                                     enrichment=enrichment,
                                     threshold=getattr(state, "threshold", 0.5))
-        await state.scan_cache.set(cache_key, result)
+        if state.model is None or result["ml"]["available"]:
+            await state.scan_cache.set(cache_key, result)
         return result
 
     result, coalesced = await state.in_flight.run(cache_key, scan_and_cache)

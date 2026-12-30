@@ -87,6 +87,7 @@ const BADGE = {
   safe: { text: "OK", color: "#10b981" },
   suspicious: { text: "!", color: "#f59e0b" },
   malicious: { text: "!!", color: "#ef4444" },
+  indeterminate: { text: "?", color: "#64748b" },
 };
 
 async function setBadge(tabId, level) {

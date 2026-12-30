@@ -15,7 +15,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
-import joblib
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -28,6 +27,7 @@ for path in (_PROJECT_ROOT, _BACKEND_DIR):
         sys.path.insert(0, path)
 
 from dotenv import load_dotenv  # noqa: E402
+from ml.model_bundle import ModelBundleError, load_verified_model  # noqa: E402
 
 # The README has always told people to put their API keys in backend/.env, but
 # nothing ever read that file, so VirusTotal was silently disabled for every
@@ -47,8 +47,6 @@ logger = logging.getLogger("phishguard")
 # HTTPX's INFO messages can contain encoded URLs sent to providers.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
-MODEL_PATH = os.path.join(_PROJECT_ROOT, "ml", "model.pkl")
-FEATURES_PATH = os.path.join(_PROJECT_ROOT, "ml", "features.json")
 METRICS_PATH = os.path.join(_PROJECT_ROOT, "ml", "artifacts", "metrics.json")
 
 CACHE_MAXSIZE = int(os.environ.get("CACHE_MAXSIZE", "2048"))
@@ -67,31 +65,14 @@ async def lifespan(app: FastAPI):
     app.state.api_token = os.environ.get("PHISHGUARD_API_TOKEN", "").strip()
     app.state.enabled_enrichment = configured_enrichment()
 
-    if os.path.isfile(MODEL_PATH):
-        app.state.model = joblib.load(MODEL_PATH)
-        logger.info("Model loaded from %s (%s)", MODEL_PATH,
-                    type(app.state.model).__name__)
-    else:
+    try:
+        app.state.model, app.state.feature_order, app.state.threshold = load_verified_model()
+        logger.info("Verified model loaded (%s)", type(app.state.model).__name__)
+    except ModelBundleError as exc:
         app.state.model = None
-        logger.warning("model.pkl not found at %s - /scan will score 0.0 from the "
-                       "model and rely on threat intel only. Run `python ml/train.py`.",
-                       MODEL_PATH)
-
-    if os.path.isfile(FEATURES_PATH):
-        with open(FEATURES_PATH, encoding="utf-8") as fh:
-            contract = json.load(fh)
-        app.state.feature_order = contract.get("features", [])
-        # Fitted with the model, not a constant here: see select_operating_threshold
-        # in ml/train.py. A hardcoded 0.5 beside a model chosen for 0.6 would
-        # serve a different verdict than the one the published metrics describe.
-        app.state.threshold = float(
-            contract.get("operating_threshold", DEFAULT_THRESHOLD))
-        logger.info("Feature order loaded (%d features), threshold %.2f",
-                    len(app.state.feature_order), app.state.threshold)
-    else:
         app.state.feature_order = []
         app.state.threshold = DEFAULT_THRESHOLD
-        logger.warning("features.json not found - feature alignment disabled")
+        logger.warning("Model unavailable. %s", exc)
 
     app.state.model_metrics = {}
     if os.path.isfile(METRICS_PATH):
