@@ -15,7 +15,6 @@ from typing import Any
 from fastapi import APIRouter, Body, Query, Request
 from pydantic import BaseModel, Field
 
-from ml.feature_extractor import canonicalize, registered_domain
 from services.scanner import perform_scan
 
 logger = logging.getLogger("phishguard.scan")
@@ -75,10 +74,9 @@ async def scan_url(payload: ScanRequest, request: Request,
     started = time.perf_counter()
     raw_url = payload.url.strip()
 
-    # Keyed on the registered domain, not the full URL. Domain age, DNS records
-    # and reputation are domain-level facts, so a per-URL key would give a hit
-    # rate near zero while a user browses a single site.
-    cache_key = registered_domain(raw_url) or canonicalize(raw_url)
+    # The verdict and the response both depend on the full URL, including its
+    # path and query. The displayed URL must match this request.
+    cache_key = raw_url
 
     if not refresh:
         hit = await state.scan_cache.get(cache_key)
@@ -88,16 +86,15 @@ async def scan_url(payload: ScanRequest, request: Request,
             return {**hit, "cached": True, "coalesced": False,
                     "response_time_ms": elapsed}
 
-    result, coalesced = await state.in_flight.run(
-        cache_key,
-        lambda: perform_scan(raw_url, model=state.model,
-                             feature_order=state.feature_order,
-                             executor=state.executor,
-                             threshold=getattr(state, "threshold", 0.5)),
-    )
-
-    if not coalesced:
+    async def scan_and_cache() -> dict:
+        result = await perform_scan(raw_url, model=state.model,
+                                    feature_order=state.feature_order,
+                                    executor=state.executor,
+                                    threshold=getattr(state, "threshold", 0.5))
         await state.scan_cache.set(cache_key, result)
+        return result
+
+    result, coalesced = await state.in_flight.run(cache_key, scan_and_cache)
 
     state.latency.record(result["response_time_ms"])
 

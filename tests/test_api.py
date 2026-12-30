@@ -103,13 +103,17 @@ class TestScan:
 
 
 class TestCaching:
-    def test_second_scan_of_a_domain_is_served_from_cache(self, client):
+    def test_only_the_same_url_is_served_from_cache(self, client):
         client.post("/scan/cache/clear")
-        first = client.post("/scan/", json={"url": "https://cache-test.com/a"}).json()
-        second = client.post("/scan/", json={"url": "https://cache-test.com/b"}).json()
-        assert first["cached"] is False
-        # Keyed on registered domain, so a different path on the same host hits.
-        assert second["cached"] is True
+        urls = ["https://cache-test.example/a", "https://cache-test.example/b",
+                "https://cache-test.example/b?view=other"]
+        for url in urls:
+            result = client.post("/scan/", json={"url": url}).json()
+            assert result["cached"] is False
+            assert result["url"] == url
+        repeat = client.post("/scan/", json={"url": urls[0]}).json()
+        assert repeat["cached"] is True
+        assert repeat["url"] == urls[0]
 
     def test_cache_hit_is_faster(self, client):
         client.post("/scan/cache/clear")
@@ -159,6 +163,15 @@ class TestObservability:
 
 
 class TestBatch:
+    def test_parallel_urls_coalesce_only_for_identical_inputs(self, client):
+        first = "https://parallel.example/a"
+        second = "https://parallel.example/b"
+        response = client.post("/scan/batch", json={"urls": [first, second, first]})
+        assert response.status_code == 200
+        results = response.json()["results"]
+        assert [result["url"] for result in results] == [first, second, first]
+        assert [result["coalesced"] for result in results] == [False, False, True]
+
     def test_batch_scans_several_urls(self, client):
         response = client.post("/scan/batch", json={
             "urls": ["https://a-batch.com/", "https://b-batch.com/"]})

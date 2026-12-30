@@ -95,6 +95,34 @@ class TestLRUCache:
 
 
 class TestInFlightCoalescing:
+    def test_disconnected_waiter_does_not_drop_shared_task(self):
+        async def scenario():
+            registry = InFlightRegistry()
+            started = asyncio.Event()
+            finish = asyncio.Event()
+            calls = []
+
+            async def scan():
+                calls.append(1)
+                started.set()
+                await finish.wait()
+                return "result"
+
+            first = asyncio.create_task(registry.run("url", scan))
+            await started.wait()
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+
+            second = asyncio.create_task(registry.run("url", scan))
+            await asyncio.sleep(0)
+            finish.set()
+            assert await second == ("result", True)
+            assert calls == [1]
+            assert registry.stats["in_flight"] == 0
+
+        run(scenario())
+
     def test_concurrent_identical_calls_execute_once(self):
         """The cache-stampede case: N callers, one execution."""
         calls = []

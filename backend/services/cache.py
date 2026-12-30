@@ -7,7 +7,7 @@ Two distinct problems, often conflated:
 * **Coalescing** stops us running the same scan twice concurrently. It answers
   requests that arrive *while* a scan is still in flight. A cache alone does
   nothing here, because nothing has been written to it yet -- the classic
-  cache-stampede. With ten tabs opening the same domain at once, the cache sees
+  cache-stampede. With ten tabs opening the same URL at once, the cache sees
   ten misses and fires ten WHOIS lookups; coalescing turns those into one
   lookup and nine awaiters.
 
@@ -98,9 +98,8 @@ class InFlightRegistry:
     find the task and await the same future. Everyone gets the result (or the
     exception) of the single run.
 
-    The registry is cleaned up in a `finally` so a failed scan cannot wedge the
-    key permanently -- without that, one exception would make every future
-    request for that URL await a task that already finished.
+    Each task removes its own entry on completion. A caller can disconnect
+    while other callers still wait for the same scan.
     """
 
     def __init__(self) -> None:
@@ -117,20 +116,25 @@ class InFlightRegistry:
                 self.coalesced += 1
                 task, coalesced = existing, True
             else:
-                task = asyncio.create_task(factory())
+                task = asyncio.create_task(self._run_owned(key, factory))
+                task.add_done_callback(self._observe_completion)
                 self._in_flight[key] = task
                 self.executed += 1
                 coalesced = False
 
+        return await asyncio.shield(task), coalesced
+
+    async def _run_owned(self, key: Hashable, factory: Callable[[], Awaitable[Any]]) -> Any:
         try:
-            # `asyncio.shield` is deliberately absent: if the originating caller
-            # disconnects, the task still runs to completion for the awaiters,
-            # because the task is owned by the registry, not by any one caller.
-            return await asyncio.wait_for(asyncio.shield(task), timeout=30.0), coalesced
+            return await asyncio.wait_for(factory(), timeout=30.0)
         finally:
-            if not coalesced:
-                async with self._lock:
-                    self._in_flight.pop(key, None)
+            async with self._lock:
+                self._in_flight.pop(key, None)
+
+    @staticmethod
+    def _observe_completion(task: asyncio.Task) -> None:
+        if not task.cancelled():
+            task.exception()  # Retrieve failures even if every waiter disconnected.
 
     @property
     def stats(self) -> dict:
