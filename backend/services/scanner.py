@@ -12,13 +12,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
+from collections.abc import Collection
+from typing import Literal, get_args
 from urllib.parse import urlparse
 
 from ml.feature_extractor import (canonicalize, decode_obfuscation,
                                   extract_features)
 
-from .domain_intel import detect_typosquatting, get_dns_records, get_whois_info
+from .domain_intel import (detect_typosquatting, get_dns_records, get_whois_info,
+                           public_registered_domain)
 from .threat_intel import combine_final_score, run_threat_intel
 
 logger = logging.getLogger("phishguard.scanner")
@@ -29,7 +33,17 @@ logger = logging.getLogger("phishguard.scanner")
 WHOIS_BUDGET = 3.0
 DNS_BUDGET = 2.5
 THREAT_INTEL_BUDGET = 4.5
-TYPO_BUDGET = 1.0
+
+EnrichmentSource = Literal["dns", "whois", "virustotal", "urlhaus", "phishtank"]
+ENRICHMENT_SOURCES: tuple[EnrichmentSource, ...] = get_args(EnrichmentSource)
+REPUTATION_SOURCES = frozenset(("virustotal", "urlhaus", "phishtank"))
+
+
+def configured_enrichment() -> tuple[EnrichmentSource, ...]:
+    requested = {name.strip() for name in os.environ.get("ENABLED_ENRICHMENT", "").split(",")}
+    if requested.difference(ENRICHMENT_SOURCES, ("",)):
+        raise ValueError("ENABLED_ENRICHMENT contains an unsupported source")
+    return tuple(source for source in ENRICHMENT_SOURCES if source in requested)
 
 # Fallback only. The real value is chosen during training -- the best-F1 point
 # that still meets the product's false-positive ceiling -- and written into
@@ -82,8 +96,8 @@ async def _with_budget(awaitable, budget: float, fallback: dict, label: str) -> 
         logger.info("%s exceeded its %.1fs budget - degraded", label, budget)
         return {**fallback, "error": f"timed out after {budget}s"}
     except Exception as exc:
-        logger.warning("%s failed: %s", label, exc)
-        return {**fallback, "error": str(exc)}
+        logger.warning("%s failed (%s)", label, type(exc).__name__)
+        return {**fallback, "error": "lookup_failed"}
 
 
 def predict(url: str, model, feature_order: list[str] | None = None) -> tuple[float, dict]:
@@ -101,14 +115,9 @@ def predict(url: str, model, feature_order: list[str] | None = None) -> tuple[fl
 
 
 async def perform_scan(url: str, model=None, feature_order: list[str] | None = None,
-                       executor=None, skip_network: bool = False,
+                       executor=None, *, enrichment: Collection[EnrichmentSource] = (),
                        threshold: float = DEFAULT_THRESHOLD) -> dict:
-    """Full scan: de-obfuscate, score, then corroborate with live intelligence.
-
-    `skip_network=True` returns the model verdict alone. The Streamlit demo uses
-    it for bulk scanning, where twenty WHOIS lookups would dominate the wall
-    time and teach the viewer nothing the single-URL view has not already shown.
-    """
+    """Score locally and consult only the requested enrichment sources."""
     started = time.perf_counter()
     timings: dict[str, float] = {}
 
@@ -119,35 +128,52 @@ async def perform_scan(url: str, model=None, feature_order: list[str] | None = N
     confidence, features = predict(cleaned_url, model, feature_order)
     timings["model_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
-    host = urlparse(cleaned_url).netloc.split("@")[-1].split(":")[0]
+    parsed = urlparse(cleaned_url)
+    host = parsed.hostname or ""
     domain = host[4:] if host.startswith("www.") else host
-
-    if skip_network:
-        threat_intel = {"virustotal": {}, "urlhaus": {}, "phishtank": {}}
-        forensics = {
-            "whois": {"available": False, "note": "skipped"},
-            "dns": {"available": False, "note": "skipped"},
-            "typosquatting": detect_typosquatting(domain),
-        }
-        timings["intel_ms"] = 0.0
-    else:
+    threat_intel = {}
+    forensics = {
+        "whois": {"available": False, "note": "not requested"},
+        "dns": {"available": False, "note": "not requested"},
+        "typosquatting": detect_typosquatting(domain),
+    }
+    timings["intel_ms"] = 0.0
+    if enrichment:
         t0 = time.perf_counter()
-        loop = asyncio.get_running_loop()
-        threat_intel, whois_data, dns_data, typo_data = await asyncio.gather(
-            _with_budget(run_threat_intel(cleaned_url), THREAT_INTEL_BUDGET,
-                         {"virustotal": {}, "urlhaus": {}, "phishtank": {}},
-                         "threat intel"),
-            _with_budget(loop.run_in_executor(executor, get_whois_info, domain),
-                         WHOIS_BUDGET, {"available": False, "domain_age_days": None},
-                         "WHOIS"),
-            _with_budget(get_dns_records(domain), DNS_BUDGET,
-                         {"available": False, "has_a_record": False,
-                          "has_mx_record": False}, "DNS"),
-            _with_budget(loop.run_in_executor(executor, detect_typosquatting, domain),
-                         TYPO_BUDGET, {"is_typosquat": False}, "typosquat check"),
-        )
-        forensics = {"whois": whois_data, "dns": dns_data, "typosquatting": typo_data}
-        timings["intel_ms"] = round((time.perf_counter() - t0) * 1000, 2)
+        registered = public_registered_domain(host)
+        tasks = {}
+        if registered and "dns" in enrichment:
+            tasks["dns"] = _with_budget(get_dns_records(host), DNS_BUDGET,
+                                        {"available": False}, "DNS")
+        if registered and "whois" in enrichment:
+            future = asyncio.get_running_loop().run_in_executor(executor, get_whois_info, registered)
+            tasks["whois"] = _with_budget(future, WHOIS_BUDGET, {"available": False}, "WHOIS")
+        if not registered:
+            for source in ("dns", "whois"):
+                if source in enrichment:
+                    forensics[source]["note"] = "skipped for non-public host"
+
+        providers = REPUTATION_SOURCES.intersection(enrichment)
+        # Keep URL-specific evidence scoped to the full URL. Skipping a lookup
+        # is safer than submitting a credential or looking up a different URL.
+        if providers:
+            if not registered or parsed.username is not None or "?" in cleaned_url or "#" in cleaned_url:
+                threat_intel = {source: {"source": source, "available": False,
+                                         "verdict": "unavailable", "error": "url_privacy_filter"}
+                                for source in sorted(providers)}
+            else:
+                tasks["reputation"] = _with_budget(
+                    run_threat_intel(cleaned_url, providers), THREAT_INTEL_BUDGET, {}, "reputation")
+        if tasks:
+            results = dict(zip(tasks, await asyncio.gather(*tasks.values()), strict=True))
+            reputation = results.pop("reputation", {})
+            if "error" in reputation:
+                reputation = {source: {"source": source, "available": False,
+                                       "verdict": "unavailable", "error": reputation["error"]}
+                              for source in sorted(providers)}
+            threat_intel.update(reputation)
+            forensics.update(results)
+            timings["intel_ms"] = round((time.perf_counter() - t0) * 1000, 2)
 
     final = combine_final_score(confidence, threat_intel, forensics, threshold=threshold)
 

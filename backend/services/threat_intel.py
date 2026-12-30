@@ -13,40 +13,13 @@ import asyncio
 import base64
 import logging
 import os
-from typing import Any
+from collections.abc import Collection
 
 import httpx
 
 logger = logging.getLogger("phishguard.threat_intel")
 
 HTTP_TIMEOUT = 4.0
-_CLIENT: httpx.AsyncClient | None = None
-
-
-def get_client() -> httpx.AsyncClient:
-    """Process-wide pooled client.
-
-    The original code built a fresh `AsyncClient` per check, which meant a new
-    TCP connection and a full TLS handshake on every lookup -- roughly 150-300ms
-    of pure setup per feed, per scan, against APIs we call constantly. One
-    pooled client with keep-alive amortises that to nearly zero.
-    """
-    global _CLIENT
-    if _CLIENT is None or _CLIENT.is_closed:
-        _CLIENT = httpx.AsyncClient(
-            timeout=httpx.Timeout(HTTP_TIMEOUT, connect=2.0),
-            limits=httpx.Limits(max_keepalive_connections=20, max_connections=50),
-            headers={"User-Agent": "PhishGuard/2.0 (+https://github.com/push-pull-code/PhishGuard)"},
-            follow_redirects=False,
-        )
-    return _CLIENT
-
-
-async def close_client() -> None:
-    global _CLIENT
-    if _CLIENT is not None and not _CLIENT.is_closed:
-        await _CLIENT.aclose()
-    _CLIENT = None
 
 
 def _unavailable(source: str, reason: str) -> dict:
@@ -58,11 +31,11 @@ def _unavailable(source: str, reason: str) -> dict:
 # --------------------------------------------------------------------------- #
 
 def _vt_url_id(url: str) -> str:
-    """VirusTotal addresses a URL by its unpadded base64url digest."""
+    """Encode the URL as the identifier accepted by VirusTotal."""
     return base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
 
 
-async def check_virustotal(url: str) -> dict:
+async def check_virustotal(url: str, client: httpx.AsyncClient) -> dict:
     """Read VirusTotal's existing report for a URL.
 
     This reads `/urls/{id}` rather than POSTing to `/urls` and immediately
@@ -78,7 +51,7 @@ async def check_virustotal(url: str) -> dict:
         return _unavailable("virustotal", "api_key_missing")
 
     try:
-        response = await get_client().get(
+        response = await client.get(
             f"https://www.virustotal.com/api/v3/urls/{_vt_url_id(url)}",
             headers={"x-apikey": api_key},
         )
@@ -108,15 +81,15 @@ async def check_virustotal(url: str) -> dict:
                 "malicious_count": malicious, "suspicious_count": suspicious,
                 "total_engines": total}
     except Exception as exc:
-        logger.warning("VirusTotal lookup failed: %s", exc)
-        return _unavailable("virustotal", str(exc))
+        logger.warning("VirusTotal lookup failed (%s)", type(exc).__name__)
+        return _unavailable("virustotal", "lookup_failed")
 
 
 # --------------------------------------------------------------------------- #
 # URLhaus
 # --------------------------------------------------------------------------- #
 
-async def check_urlhaus(url: str) -> dict:
+async def check_urlhaus(url: str, client: httpx.AsyncClient) -> dict:
     """abuse.ch URLhaus: malware-distribution URLs.
 
     This used to need no credentials, and the code said so for a long time
@@ -134,7 +107,7 @@ async def check_urlhaus(url: str) -> dict:
         return _unavailable(
             "urlhaus", "no URLHAUS_AUTH_KEY set (free key: https://auth.abuse.ch/)")
     try:
-        response = await get_client().post(
+        response = await client.post(
             "https://urlhaus-api.abuse.ch/v1/url/", data={"url": url},
             headers={"Auth-Key": auth_key})
         if response.status_code == 401:
@@ -157,15 +130,15 @@ async def check_urlhaus(url: str) -> dict:
                 "date_added": data.get("date_added"),
                 "threat": data.get("threat")}
     except Exception as exc:
-        logger.warning("URLhaus lookup failed: %s", exc)
-        return _unavailable("urlhaus", str(exc))
+        logger.warning("URLhaus lookup failed (%s)", type(exc).__name__)
+        return _unavailable("urlhaus", "lookup_failed")
 
 
 # --------------------------------------------------------------------------- #
 # PhishTank
 # --------------------------------------------------------------------------- #
 
-async def check_phishtank(url: str) -> dict:
+async def check_phishtank(url: str, client: httpx.AsyncClient) -> dict:
     """PhishTank community phishing database.
 
     PhishTank restricted `checkurl` to registered applications, so without
@@ -174,12 +147,12 @@ async def check_phishtank(url: str) -> dict:
     503 must not be read as "this URL is clean".
     """
     api_key = os.environ.get("PHISHTANK_API_KEY", "").strip()
-    payload: dict[str, str] = {"url": url, "format": "json"}
-    if api_key:
-        payload["app_key"] = api_key
+    if not api_key:
+        return _unavailable("phishtank", "api_key_missing")
+    payload = {"url": url, "format": "json", "app_key": api_key}
 
     try:
-        response = await get_client().post(
+        response = await client.post(
             "https://checkurl.phishtank.com/checkurl/", data=payload)
         if response.status_code in (403, 509):
             return _unavailable("phishtank", "api_key_required_or_rate_limited")
@@ -194,29 +167,30 @@ async def check_phishtank(url: str) -> dict:
                 "verified": bool(results.get("verified")),
                 "phish_detail_page": results.get("phish_detail_page")}
     except Exception as exc:
-        logger.warning("PhishTank lookup failed: %s", exc)
-        return _unavailable("phishtank", str(exc))
+        logger.warning("PhishTank lookup failed (%s)", type(exc).__name__)
+        return _unavailable("phishtank", "lookup_failed")
 
 
 # --------------------------------------------------------------------------- #
 # Fan-out
 # --------------------------------------------------------------------------- #
 
-async def run_threat_intel(url: str) -> dict:
-    """Query all three feeds concurrently; slowest feed sets the wall time."""
-    names = ("virustotal", "urlhaus", "phishtank")
-    results = await asyncio.gather(
-        check_virustotal(url), check_urlhaus(url), check_phishtank(url),
-        return_exceptions=True,
-    )
-    out: dict[str, Any] = {}
-    for name, result in zip(names, results):
-        if isinstance(result, BaseException):
-            logger.error("%s raised: %s", name, result)
-            out[name] = _unavailable(name, str(result))
-        else:
-            out[name] = result
-    return out
+async def run_threat_intel(url: str, sources: Collection[str]) -> dict:
+    """Query only the explicitly selected providers."""
+    checks = {
+        "virustotal": check_virustotal,
+        "urlhaus": check_urlhaus,
+        "phishtank": check_phishtank,
+    }
+    selected = [name for name in checks if name in sources]
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(HTTP_TIMEOUT, connect=2.0),
+        headers={"User-Agent": "PhishGuard/2.0"},
+        follow_redirects=False,
+        trust_env=False,
+    ) as client:
+        results = await asyncio.gather(*(checks[name](url, client) for name in selected))
+    return dict(zip(selected, results, strict=True))
 
 
 # --------------------------------------------------------------------------- #

@@ -639,9 +639,7 @@ def evaluate_holdout(model, feature_order: list[str], data_dir: str) -> dict | N
         async def score_all():
             out = []
             for url in frame["url"]:
-                result = await perform_scan(url, model=model,
-                                            feature_order=feature_order,
-                                            skip_network=True)
+                result = await perform_scan(url, model=model, feature_order=feature_order)
                 out.append(result["final"]["score"])
             return out
 

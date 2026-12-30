@@ -19,6 +19,7 @@ import joblib
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 _BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
 _PROJECT_ROOT = os.path.dirname(_BACKEND_DIR)
@@ -34,15 +35,17 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(os.path.join(_BACKEND_DIR, ".env"))
 
 from routes import health, scan  # noqa: E402
+from routes.access import has_api_token, is_loopback  # noqa: E402
 from services.cache import InFlightRegistry, LatencyRecorder, LRUCache  # noqa: E402
-from services.scanner import DEFAULT_THRESHOLD  # noqa: E402
-from services.threat_intel import close_client  # noqa: E402
+from services.scanner import DEFAULT_THRESHOLD, configured_enrichment  # noqa: E402
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO"),
     format="%(asctime)s | %(levelname)-7s | %(name)-24s | %(message)s",
 )
 logger = logging.getLogger("phishguard")
+# HTTPX's INFO messages can contain encoded URLs sent to providers.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 MODEL_PATH = os.path.join(_PROJECT_ROOT, "ml", "model.pkl")
 FEATURES_PATH = os.path.join(_PROJECT_ROOT, "ml", "features.json")
@@ -61,6 +64,8 @@ async def lifespan(app: FastAPI):
     request would make the latency target unreachable.
     """
     app.state.started_at = time.time()
+    app.state.api_token = os.environ.get("PHISHGUARD_API_TOKEN", "").strip()
+    app.state.enabled_enrichment = configured_enrichment()
 
     if os.path.isfile(MODEL_PATH):
         app.state.model = joblib.load(MODEL_PATH)
@@ -99,7 +104,6 @@ async def lifespan(app: FastAPI):
     app.state.scan_cache = LRUCache(maxsize=CACHE_MAXSIZE, ttl_seconds=CACHE_TTL_SECONDS)
     app.state.in_flight = InFlightRegistry()
     app.state.latency = LatencyRecorder(window=500)
-    app.state.scan_history = []
     # WHOIS is blocking and has no async client worth using, so it gets a
     # bounded pool. Bounded, because an unbounded default pool lets a burst of
     # scans open hundreds of WHOIS sockets at once and get the host rate-limited.
@@ -111,7 +115,6 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         app.state.executor.shutdown(wait=False, cancel_futures=True)
-        await close_client()
         logger.info("PhishGuard shut down cleanly")
 
 
@@ -124,28 +127,38 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# `allow_credentials=True` with `allow_origins=["*"]` is rejected outright by
-# every browser, so the previous configuration was permissive *and* broken. The
-# extension and the Streamlit demo are both origin-less or explicitly listed,
-# and neither sends cookies, so credentials stay off.
-_ALLOWED = os.environ.get("ALLOWED_ORIGINS", "").strip()
+def _configured_list(name: str) -> list[str]:
+    return [value.strip() for value in os.environ.get(name, "").split(",") if value.strip()]
+
+
+_LOCAL_HOSTS = ["localhost", "127.0.0.1"]
+_ALLOWED_HOSTS = _configured_list("ALLOWED_HOSTS")
+_ALLOWED_ORIGINS = _configured_list("ALLOWED_ORIGINS")
+if any("*" in value for value in _ALLOWED_HOSTS + _ALLOWED_ORIGINS):
+    raise ValueError("ALLOWED_HOSTS and ALLOWED_ORIGINS must list explicit values")
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_LOCAL_HOSTS + _ALLOWED_HOSTS,
+                   www_redirect=False)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in _ALLOWED.split(",") if o.strip()] or ["*"],
+    allow_origins=_ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type"],
     expose_headers=["X-Response-Time-Ms", "X-Cache"],
 )
 
 @app.middleware("http")
 async def timing_middleware(request: Request, call_next):
+    local = is_loopback(request) and request.url.hostname in _LOCAL_HOSTS
+    if request.method != "OPTIONS" and (request.app.state.api_token or not local):
+        if not has_api_token(request):
+            return JSONResponse({"detail": "Authentication required"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
     start = time.perf_counter()
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - start) * 1000.0
     response.headers["X-Response-Time-Ms"] = f"{elapsed_ms:.2f}"
-    logger.info("%s %s -> %s (%.1f ms)", request.method, request.url.path,
-                response.status_code, elapsed_ms)
     return response
 
 
@@ -171,7 +184,6 @@ async def metrics(request: Request) -> JSONResponse:
         "cache": state.scan_cache.stats,
         "in_flight": state.in_flight.stats,
         "latency": state.latency.stats,
-        "scans_recorded": len(state.scan_history),
     })
 
 
@@ -233,5 +245,8 @@ async def root() -> str:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0",
-                port=int(os.environ.get("PORT", "8000")), reload=True)
+    host = os.environ.get("HOST", "127.0.0.1")
+    if host not in _LOCAL_HOSTS and not os.environ.get("PHISHGUARD_API_TOKEN", "").strip():
+        raise SystemExit("Set PHISHGUARD_API_TOKEN before binding to a non-loopback address.")
+    uvicorn.run(app, host=host, port=int(os.environ.get("PORT", "8000")),
+                proxy_headers=False, access_log=False)

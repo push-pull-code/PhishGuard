@@ -1,26 +1,21 @@
 """API-level tests against the real FastAPI app.
 
 Network-bound services are stubbed so the suite is deterministic and runs
-offline: what is under test here is the HTTP contract, the cache, coalescing
-and the history buffer -- not whether VirusTotal is up.
+offline so the HTTP contract, caching and privacy settings are deterministic.
 """
 
 from __future__ import annotations
-
-import asyncio
 
 import pytest
 from fastapi.testclient import TestClient
 
 
 @pytest.fixture(scope="module")
-def client(monkeypatch_module=None):
+def client():
     """App instance with all outbound network calls stubbed."""
     import services.scanner as scanner
-    import services.threat_intel as threat_intel
-    import services.domain_intel as domain_intel
 
-    async def fake_threat_intel(url: str) -> dict:
+    async def fake_threat_intel(url: str, sources: frozenset[str]) -> dict:
         return {
             "virustotal": {"source": "virustotal", "available": False,
                            "verdict": "unavailable", "error": "stubbed"},
@@ -39,13 +34,15 @@ def client(monkeypatch_module=None):
                 "creation_date": "2005-01-01T00:00:00+00:00",
                 "domain_age_days": 7000, "is_newly_registered": False}
 
-    scanner.run_threat_intel = fake_threat_intel
-    scanner.get_dns_records = fake_dns
-    scanner.get_whois_info = fake_whois
-
     from main import app
-    with TestClient(app) as test_client:
-        yield test_client
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("ENABLED_ENRICHMENT", "dns,virustotal")
+        patch.delenv("PHISHGUARD_API_TOKEN", raising=False)
+        patch.setattr(scanner, "run_threat_intel", fake_threat_intel)
+        patch.setattr(scanner, "get_dns_records", fake_dns)
+        patch.setattr(scanner, "get_whois_info", fake_whois)
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 52000)) as test_client:
+            yield test_client
 
 
 class TestHealth:
@@ -104,7 +101,6 @@ class TestScan:
 
 class TestCaching:
     def test_only_the_same_url_is_served_from_cache(self, client):
-        client.post("/scan/cache/clear")
         urls = ["https://cache-test.example/a", "https://cache-test.example/b",
                 "https://cache-test.example/b?view=other"]
         for url in urls:
@@ -116,23 +112,42 @@ class TestCaching:
         assert repeat["url"] == urls[0]
 
     def test_cache_hit_is_faster(self, client):
-        client.post("/scan/cache/clear")
         cold = client.post("/scan/", json={"url": "https://speed-test.com/"}).json()
         warm = client.post("/scan/", json={"url": "https://speed-test.com/"}).json()
         assert warm["response_time_ms"] <= cold["response_time_ms"]
 
     def test_refresh_bypasses_the_cache(self, client):
-        client.post("/scan/cache/clear")
         client.post("/scan/", json={"url": "https://refresh-test.com/"})
         forced = client.post("/scan/", json={"url": "https://refresh-test.com/"},
                              params={"refresh": "true"}).json()
         assert forced["cached"] is False
 
-    def test_clear_empties_the_cache(self, client):
+    def test_clear_requires_token_and_empties_the_cache(self, client, monkeypatch):
         client.post("/scan/", json={"url": "https://clear-test.com/"})
-        response = client.post("/scan/cache/clear")
+        assert client.post("/scan/cache/clear").status_code == 403
+
+        monkeypatch.setattr(client.app.state, "api_token", "test-token")
+        assert client.post("/scan/cache/clear").status_code == 401
+        response = client.post("/scan/cache/clear",
+                               headers={"Authorization": "Bearer test-token"})
         assert response.status_code == 200
         assert response.json()["cache"]["size"] == 0
+
+    def test_cache_keeps_offline_and_enriched_verdicts_separate(self, client):
+        url = "https://example.com/mode-test"
+        default = client.post("/scan/", json={"url": url}).json()
+        enriched = client.post("/scan/", json={"url": url, "enrichment": ["dns"]}).json()
+        assert default["forensics"]["dns"]["available"] is False
+        assert default["threat_intel"] == {}
+        assert enriched["cached"] is False
+        assert enriched["forensics"]["dns"]["available"] is True
+        assert client.post("/scan/", json={"url": url}).json()["cached"] is True
+
+    def test_disabled_enrichment_is_rejected(self, client):
+        payload = {"url": "https://example.com/", "enrichment": ["whois"]}
+        assert client.post("/scan/", json=payload).status_code == 422
+        payload["urls"] = [payload.pop("url")]
+        assert client.post("/scan/batch", json=payload).status_code == 422
 
 
 class TestObservability:
@@ -151,15 +166,10 @@ class TestObservability:
             assert body["ensemble"]["precision"] > 0
             assert body["feature_count"] == 135
 
-    def test_history_records_scans(self, client):
+    def test_submitted_urls_are_absent_from_history_and_metrics(self, client):
         client.post("/scan/", json={"url": "https://history-test.com/"})
-        body = client.get("/scan/history", params={"limit": 5}).json()
-        assert body["count"] >= 1
-        assert "domain" in body["scans"][0]
-
-    def test_history_limit_is_validated(self, client):
-        assert client.get("/scan/history", params={"limit": 0}).status_code == 422
-        assert client.get("/scan/history", params={"limit": 9999}).status_code == 422
+        assert client.get("/scan/history").status_code == 404
+        assert "history-test.com" not in client.get("/metrics").text
 
 
 class TestBatch:
@@ -185,11 +195,11 @@ class TestBatch:
             "urls": [f"https://cap{i}.com/" for i in range(40)]})
         assert response.status_code == 422
 
+    def test_invalid_batch_item_is_a_validation_error(self, client):
+        response = client.post("/scan/batch", json={"urls": ["https://example.com/", ""]})
+        assert response.status_code == 422
 
-class TestCORS:
-    def test_credentials_are_not_combined_with_wildcard_origin(self, client):
-        """Browsers reject `Access-Control-Allow-Origin: *` together with
-        `Allow-Credentials: true`, so the old config was both permissive and
-        non-functional."""
-        response = client.get("/health/", headers={"Origin": "http://localhost:3000"})
-        assert response.headers.get("access-control-allow-credentials") != "true"
+
+def test_default_cors_does_not_allow_an_arbitrary_origin(client):
+    response = client.get("/health/", headers={"Origin": "https://example.test"})
+    assert "access-control-allow-origin" not in response.headers

@@ -24,9 +24,7 @@ engine = get_engine()
 
 st.title("Scan a URL")
 st.caption(
-    "The URL is scored by a 135-feature soft-voting ensemble, then corroborated "
-    "against live DNS, WHOIS and three reputation feeds. Nothing fetches the "
-    "page itself -- the verdict has to arrive before anyone visits it."
+    "Score a URL without visiting it. External lookups are off by default."
 )
 
 # --------------------------------------------------------------------------- #
@@ -49,6 +47,7 @@ for category, urls in EXAMPLES.items():
             st.session_state.scan_url = url
             st.rerun()
 
+sources = engine.enrichment_sources()
 with st.form("scan_form"):
     url = st.text_input("URL to scan", value=st.session_state.scan_url,
                         placeholder="https://example.com/login")
@@ -57,7 +56,10 @@ with st.form("scan_form"):
                                         use_container_width=True)
     refresh = right.checkbox(
         "Bypass cache", value=False,
-        help="Force a fresh scan instead of reusing a cached verdict for this domain.")
+        help="Force a fresh scan for this exact URL.")
+    enrichment = st.multiselect(
+        "External lookups", sources, disabled=not sources,
+        help="DNS and WHOIS receive the domain. Selected reputation providers can receive the URL.")
 
 if submitted:
     st.session_state.scan_url = url.strip()
@@ -71,9 +73,9 @@ if status.mode == "unavailable":
     st.error(status.detail, icon=":material/error:")
     st.stop()
 
-with st.spinner("Extracting features, querying DNS, WHOIS and reputation feeds..."):
+with st.spinner("Analyzing URL..."):
     try:
-        result = engine.scan(target, refresh=refresh)
+        result = engine.scan(target, refresh=refresh, enrichment=enrichment if submitted else ())
     except Exception as exc:
         st.error(f"Scan failed: {exc}", icon=":material/error:")
         st.stop()

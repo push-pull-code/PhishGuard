@@ -98,8 +98,7 @@ class TestPredictiveSanity:
 
         async def score(url):
             result = await perform_scan(url, model=model_bundle[0],
-                                        feature_order=model_bundle[1],
-                                        skip_network=True)
+                                        feature_order=model_bundle[1])
             return result["final"]["score"]
 
         phishing = asyncio.run(score(

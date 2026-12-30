@@ -53,6 +53,14 @@ _resolver = dns.asyncresolver.Resolver()
 _resolver.timeout = _DNS_TIMEOUT
 _resolver.lifetime = _DNS_TIMEOUT
 
+
+def public_registered_domain(host: str) -> str | None:
+    """Return a registrable domain from the bundled public suffix list."""
+    domain = _EXTRACT(host)
+    if not domain.domain or not domain.suffix:
+        return None
+    return f"{domain.domain}.{domain.suffix}"
+
 _DNS_EXCEPTIONS = (dns.resolver.NXDOMAIN, dns.resolver.NoAnswer,
                    dns.resolver.NoNameservers, dns.exception.Timeout,
                    dns.exception.DNSException)

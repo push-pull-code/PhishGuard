@@ -55,8 +55,10 @@ with left:
     raw = st.text_area("URLs, one per line", value=DEFAULT, height=230,
                        label_visibility="collapsed")
 with right:
-    deep = st.checkbox("Full scan", value=False,
-                       help="Include DNS, WHOIS and reputation lookups. Much slower.")
+    sources = engine.enrichment_sources()
+    enrichment = st.multiselect(
+        "External lookups", sources, disabled=not sources,
+        help="DNS and WHOIS receive domains. Selected reputation providers can receive URLs.")
     run = st.button("Scan all", type="primary", use_container_width=True)
     uploaded = st.file_uploader("or upload .txt / .csv", type=["txt", "csv"])
 
@@ -73,7 +75,7 @@ progress = st.progress(0.0, text=f"Scanning {len(urls)} URLs...")
 rows = []
 for i, url in enumerate(urls):
     try:
-        result = engine.scan(url, skip_network=not deep)
+        result = engine.scan(url, enrichment=enrichment)
         final = result.get("final", {})
         typo = result.get("forensics", {}).get("typosquatting", {})
         rows.append({

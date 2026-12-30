@@ -1,6 +1,6 @@
 """The /scan endpoints.
 
-Thin: this module owns HTTP concerns (validation, caching, coalescing, history)
+Thin: this module owns HTTP concerns (validation, caching and coalescing)
 and delegates the actual analysis to `services.scanner`, which the Streamlit
 demo also calls directly.
 """
@@ -8,23 +8,27 @@ demo also calls directly.
 from __future__ import annotations
 
 import asyncio
-import logging
 import time
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from services.scanner import perform_scan
+from routes.access import has_api_token
+from services.scanner import EnrichmentSource, perform_scan
 
-logger = logging.getLogger("phishguard.scan")
 router = APIRouter(prefix="/scan", tags=["Scan"])
+ScanURL = Annotated[str, Field(min_length=3, max_length=2048)]
 
 
 class ScanRequest(BaseModel):
-    url: str = Field(..., min_length=3, max_length=2048,
-                     description="The URL to analyse",
-                     examples=["http://paypa1-secure.tk/login"])
+    url: ScanURL
+    enrichment: list[EnrichmentSource] = Field(default_factory=list, max_length=5)
+
+
+class BatchRequest(BaseModel):
+    urls: list[ScanURL] = Field(min_length=1, max_length=20)
+    enrichment: list[EnrichmentSource] = Field(default_factory=list, max_length=5)
 
 
 class MLResult(BaseModel):
@@ -73,10 +77,13 @@ async def scan_url(payload: ScanRequest, request: Request,
     state = request.app.state
     started = time.perf_counter()
     raw_url = payload.url.strip()
+    enrichment = frozenset(payload.enrichment)
+    if enrichment.difference(state.enabled_enrichment):
+        raise HTTPException(422, "Requested enrichment is disabled on this instance.")
 
     # The verdict and the response both depend on the full URL, including its
     # path and query. The displayed URL must match this request.
-    cache_key = raw_url
+    cache_key = (raw_url, enrichment)
 
     if not refresh:
         hit = await state.scan_cache.get(cache_key)
@@ -90,6 +97,7 @@ async def scan_url(payload: ScanRequest, request: Request,
         result = await perform_scan(raw_url, model=state.model,
                                     feature_order=state.feature_order,
                                     executor=state.executor,
+                                    enrichment=enrichment,
                                     threshold=getattr(state, "threshold", 0.5))
         await state.scan_cache.set(cache_key, result)
         return result
@@ -98,46 +106,31 @@ async def scan_url(payload: ScanRequest, request: Request,
 
     state.latency.record(result["response_time_ms"])
 
-    history = state.scan_history
-    history.append({
-        "url": result["url"], "domain": result["domain"],
-        "threat_level": result["final"]["threat_level"],
-        "score": result["final"]["score"],
-        "confidence": result["ml"]["confidence"],
-        "response_time_ms": result["response_time_ms"],
-        "timestamp": time.time(),
-    })
-    if len(history) > 200:
-        del history[: len(history) - 200]
-
     return {**result, "cached": False, "coalesced": coalesced}
 
 
 @router.post("/batch")
-async def scan_batch(request: Request,
-                     urls: list[str] = Body(..., embed=True, max_length=20)):
+async def scan_batch(payload: BatchRequest, request: Request):
     """Scan up to 20 URLs concurrently.
 
     Duplicates within one batch cost nothing extra: they collapse onto a single
     execution through the same in-flight registry the HTTP layer uses.
     """
-    results = await asyncio.gather(
-        *(scan_url(ScanRequest(url=u), request) for u in urls[:20]),
-        return_exceptions=True)
+    if set(payload.enrichment).difference(request.app.state.enabled_enrichment):
+        raise HTTPException(422, "Requested enrichment is disabled on this instance.")
+    results = await asyncio.gather(*(scan_url(
+        ScanRequest(url=url, enrichment=payload.enrichment), request, refresh=False
+    ) for url in payload.urls), return_exceptions=True)
     return {
         "count": len(results),
-        "results": [{"error": str(r)} if isinstance(r, BaseException) else r
+        "results": [{"error": "Scan failed"} if isinstance(r, BaseException) else r
                     for r in results],
     }
 
 
-@router.get("/history")
-async def scan_history(request: Request, limit: int = Query(50, ge=1, le=200)):
-    history = request.app.state.scan_history
-    return {"count": len(history), "scans": history[-limit:][::-1]}
-
-
 @router.post("/cache/clear")
 async def clear_cache(request: Request):
+    if not has_api_token(request):
+        raise HTTPException(403, "Cache administration requires an API token.")
     await request.app.state.scan_cache.clear()
     return {"cleared": True, "cache": request.app.state.scan_cache.stats}

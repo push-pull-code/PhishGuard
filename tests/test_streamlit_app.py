@@ -71,7 +71,7 @@ def test_scan_view_renders_a_verdict_without_touching_the_network():
     keeping the network out of it.
 
     The stub result is not a hand-written dict. It comes from the real pipeline
-    with `skip_network=True`, so if the result *shape* ever changes, this test
+    in offline mode, so if the result shape ever changes, this test
     sees the same change the view does instead of asserting against a fixture
     that has quietly gone stale.
     """
@@ -83,7 +83,7 @@ def test_scan_view_renders_a_verdict_without_touching_the_network():
 
     sample = asyncio.run(perform_scan(
         "http://paypal.com.account-verify.secure-login.cf/webscr?cmd=_login",
-        model=None, skip_network=True))
+        model=None))
 
     with mock.patch.object(ScanEngine, "scan", return_value=sample):
         app = run_view("scan_view.py")

@@ -11,7 +11,7 @@ because quoting one average across them tells the reader nothing:
 
   * **cold, with network** -- nothing cached, every external lookup made
   * **offline** -- de-obfuscation, features, ensemble, scoring; no network
-  * **cached** -- the second request for a domain the server already scanned
+  * **cached** -- the second request for the same URL
 
 Results land in `ml/artifacts/latency.json`.
 """
@@ -34,7 +34,7 @@ for path in (_ROOT, _DIR, os.path.join(_ROOT, "backend")):
 
 from app.engine import load_model  # noqa: E402
 from services.cache import LRUCache  # noqa: E402
-from services.scanner import perform_scan  # noqa: E402
+from services.scanner import configured_enrichment, perform_scan  # noqa: E402
 
 OUTPUT_PATH = os.path.join(_DIR, "artifacts", "latency.json")
 
@@ -87,7 +87,7 @@ async def run(with_network: bool) -> dict:
     for url in URLS:
         started = time.perf_counter()
         await perform_scan(url, model=model, feature_order=order,
-                           skip_network=True, threshold=threshold)
+                           threshold=threshold)
         offline.append((time.perf_counter() - started) * 1000)
     results["offline"] = summarise(offline)
     print(f"    mean {results['offline']['mean_ms']}ms  "
@@ -110,6 +110,9 @@ async def run(with_network: bool) -> dict:
 
     # -- cold, with network -------------------------------------------------- #
     if with_network:
+        sources = configured_enrichment()
+        if not sources:
+            raise ValueError("Set ENABLED_ENRICHMENT to select sources for the network benchmark.")
         print(f"\n[*] Cold scans with live lookups, {len(URLS)} URLs ...")
         print("    (WHOIS is commonly blocked on cloud hosts; a degraded lookup")
         print("     still counts, because that is what a user would get.)")
@@ -117,7 +120,7 @@ async def run(with_network: bool) -> dict:
         for url in URLS:
             started = time.perf_counter()
             payload = await perform_scan(url, model=model, feature_order=order,
-                                         skip_network=False, threshold=threshold)
+                                         enrichment=sources, threshold=threshold)
             elapsed = (time.perf_counter() - started) * 1000
             cold.append(elapsed)
             available = payload["final"].get("sources_available") or []

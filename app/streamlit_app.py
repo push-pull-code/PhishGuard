@@ -34,7 +34,7 @@ st.set_page_config(
     },
 )
 
-from engine import ScanEngine  # noqa: E402
+from engine import DEFAULT_API, ScanEngine  # noqa: E402
 from ui import inject_css  # noqa: E402
 
 
@@ -46,7 +46,7 @@ def get_engine() -> ScanEngine:
     megabytes of fitted trees and must be loaded once and shared, not pickled
     per session.
     """
-    api_base = os.environ.get("PHISHGUARD_API", "http://localhost:8000")
+    api_base = os.environ.get("PHISHGUARD_API", DEFAULT_API)
     return ScanEngine(api_base=api_base)
 
 

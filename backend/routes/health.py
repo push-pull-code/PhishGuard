@@ -19,5 +19,6 @@ async def health_check(request: Request):
         "status": "healthy" if model_ready else "degraded",
         "model_loaded": model_ready,
         "features": len(getattr(state, "feature_order", [])),
+        "enrichment": list(state.enabled_enrichment),
         "version": "2.0.0",
     }
