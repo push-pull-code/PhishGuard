@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main, opensource-launch]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python 3.12 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      OMP_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "2"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            backend/requirements.txt
+            backend/security-constraints.txt
+      - name: Check tracked data and model boundaries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import PurePosixPath
+          from subprocess import check_output
+
+          paths = check_output(["git", "ls-files", "-z"], text=True, encoding="utf-8").split("\0")
+          unexpected = [
+              path for path in paths
+              if (path.startswith("ml/data/") and path != "ml/data/holdout.csv")
+              or PurePosixPath(path).suffix.lower() in {".pkl", ".pickle", ".joblib"}
+              or path == "ml/model.manifest.json"
+          ]
+          if unexpected:
+              raise SystemExit(f"Unexpected tracked training assets: {unexpected}")
+          PY
+      - name: Install backend and snapshot dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install -r backend/requirements.txt
+          python -m pip freeze --exclude pip --exclude setuptools --exclude wheel > "$RUNNER_TEMP/backend-deps.txt"
+      - name: Snapshot optional demo dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip freeze --exclude pip --exclude setuptools --exclude wheel > "$RUNNER_TEMP/demo-deps.txt"
+      - name: Install development dependencies
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pip check
+      - name: Run offline Python tests
+        run: python -m pytest
+      - name: Audit backend and demo dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install pip-audit==2.10.1
+          python -m pip_audit --strict --no-deps --disable-pip --progress-spinner off -r "$RUNNER_TEMP/backend-deps.txt"
+          # Demo only. GHSA-rr9w-vmjp-9cg9 has no published fix. Remove the
+          # exception when the first fixed Pillow release is available.
+          python -m pip_audit --strict --no-deps --disable-pip --progress-spinner off --ignore-vuln CVE-2026-137940 -r "$RUNNER_TEMP/demo-deps.txt"
+
+  extension:
+    name: Extension (Node.js 22)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Verify extension scripts and worker behavior
+        run: |
+          node --check extension/background.js
+          node --check extension/popup.js
+          node --test tests/test_extension.cjs
