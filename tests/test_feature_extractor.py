@@ -271,6 +271,7 @@ class TestRegisteredDomain:
         ("http://a.b.c.example.co.uk/", "example.co.uk"),
         ("example.com/path", "example.com"),
         ("https://en.wikipedia.org/wiki/X", "wikipedia.org"),
+        ("https://one.example.test/path", "one.example.test"),
     ])
     def test_extracts_registrable_domain(self, url, expected):
         assert registered_domain(url) == expected

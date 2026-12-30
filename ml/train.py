@@ -31,11 +31,15 @@ all four came from finding that a model scoring 95% on held-out data flagged
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hashlib
 import json
 import os
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
+from zipfile import BadZipFile
 
 import joblib
 import numpy as np
@@ -59,10 +63,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "backend"))
-from services.threat_intel import SAFE_MAX  # noqa: E402
+from services.threat_intel import SAFE_MAX, SUSPICIOUS_MAX  # noqa: E402
+from services.scanner import perform_scan  # noqa: E402
 from ml.estimators import SubsampledClassifier  # noqa: E402
 from ml.model_bundle import write_model_manifest  # noqa: E402
-from ml.feature_extractor import (FEATURE_NAMES, extract_features,  # noqa: E402
+from ml.feature_extractor import (FEATURE_NAMES, decode_obfuscation, extract_features,  # noqa: E402
                                   registered_domain)
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +79,9 @@ CACHE_PATH = os.path.join(ARTIFACT_DIR, "dataset_cache.npz")
 
 RANDOM_STATE = 42
 TEST_SIZE = 0.2
+VALIDATION_SIZE = 0.2
+DATASET_FILES = ("iscx_url_2016.csv", "urlhaus.csv", "openphish.txt",
+                 "phishtank.csv", "tranco_top1m.csv", "holdout.csv")
 # Tranco URLs are synthesised, so an unbounded Tranco import would make the
 # legitimate class mostly synthetic. Capping keeps real ISCX benign URLs in the
 # majority of the negative class.
@@ -366,9 +374,10 @@ def build_matrix(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     groups = np.empty(len(df), dtype=object)
 
     for i, url in enumerate(df["url"].to_numpy()):
-        feats = extract_features(url)
+        cleaned = decode_obfuscation(url)["cleaned_url"]
+        feats = extract_features(cleaned)
         rows[i] = [feats.get(name, 0.0) for name in FEATURE_NAMES]
-        groups[i] = registered_domain(url)
+        groups[i] = registered_domain(cleaned)
         if (i + 1) % 50_000 == 0:
             rate = (i + 1) / (time.perf_counter() - start)
             print(f"    {i + 1:>8,} / {len(df):,}  ({rate:,.0f} URLs/s)")
@@ -484,40 +493,39 @@ def print_metrics(m: dict) -> None:
 
 def select_operating_threshold(sweep: list[dict],
                               max_fpr: float = MAX_FALSE_POSITIVE_RATE) -> float:
-    """Pick the serving threshold from the sweep: best F1 among the points that
-    meet the false-positive ceiling.
-
-    0.5 is not a decision, it is a default -- the midpoint of a probability
-    that was never calibrated to be read that way. On this data it puts the
-    ensemble at a 5.2% false-positive rate, over the ceiling above, while
-    leaving F1 short of its own maximum. Both facts are visible in the sweep
-    and neither is visible at 0.5 alone.
-
-    Constraint first, then optimise: every candidate that clears the ceiling is
-    acceptable to the product, and among those the best F1 is the one that
-    wastes the least recall buying that safety. Selecting on F1 alone would
-    pick whatever point happens to peak and could sit anywhere on the FPR
-    curve; selecting on FPR alone would drive the threshold to 1.0.
-
-    Chosen on the test half of the split it reports, which is the one
-    unavoidable optimism in this pipeline: a truly clean estimate needs a third
-    split. With 19 candidate points and a single scalar being fitted, the
-    overfitting available here is small, but it is not nothing, and the
-    curated holdout in `evaluate_holdout` is the check that keeps it honest.
-    """
+    """Choose a threshold on validation data under the false-positive ceiling."""
     eligible = [row for row in sweep if row["false_positive_rate"] <= max_fpr]
-    if not eligible:
-        # Nothing clears the ceiling: report the default rather than silently
-        # shipping a threshold that does not meet the requirement.
-        print(f"[!] No threshold reaches FPR <= {max_fpr:.0%} - falling back to 0.50")
-        return 0.5
-    best = max(eligible, key=lambda row: row["f1"])
-    return float(best["threshold"])
+    if eligible:
+        return float(max(eligible, key=lambda row: row["f1"])["threshold"])
+    print(f"[!] No validation threshold reaches FPR <= {max_fpr:.0%}. Using the lowest measured FPR.")
+    return float(min(sweep, key=lambda row: (row["false_positive_rate"], -row["f1"]))["threshold"])
+
+
+def split_evaluation_indices(y: np.ndarray, groups: np.ndarray, *,
+                             grouped: bool) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Reserve the test set first, then split the remainder into fit and validation."""
+    indices = np.arange(len(y))
+    if grouped:
+        test_split = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=RANDOM_STATE)
+        candidate, test = next(test_split.split(indices, y, groups))
+        validation_split = GroupShuffleSplit(n_splits=1, test_size=VALIDATION_SIZE,
+                                              random_state=RANDOM_STATE + 1)
+        train, validation = next(validation_split.split(candidate, y[candidate], groups[candidate]))
+        subsets = candidate[train], candidate[validation], test
+    else:
+        candidate, test = train_test_split(indices, test_size=TEST_SIZE,
+                                           random_state=RANDOM_STATE, stratify=y)
+        train, validation = train_test_split(candidate, test_size=VALIDATION_SIZE,
+                                              random_state=RANDOM_STATE + 1, stratify=y[candidate])
+        subsets = train, validation, test
+    if any(len(np.unique(y[subset])) != 2 for subset in subsets):
+        raise ValueError("Fit, validation and test partitions each need both classes.")
+    return subsets
 
 
 def run_split(name: str, description: str, X, y, groups, categories,
-              train_idx, test_idx) -> tuple[dict, VotingClassifier, np.ndarray]:
-    """Fit the ensemble on one split and return its metrics."""
+              train_idx, validation_idx, test_idx) -> tuple[dict, VotingClassifier, np.ndarray]:
+    """Fit on training rows, select a threshold on validation, then score the test set."""
     X_train, X_test = X[train_idx], X[test_idx]
     y_train, y_test = y[train_idx], y[test_idx]
     shared = len(set(groups[train_idx]) & set(groups[test_idx]))
@@ -525,8 +533,8 @@ def run_split(name: str, description: str, X, y, groups, categories,
     print("\n" + "=" * 72)
     print(f"  {name.upper()} SPLIT - {description}")
     print("=" * 72)
-    print(f"[*] Train {len(X_train):,} / Test {len(X_test):,}  "
-          f"({shared:,} domains appear in both halves)")
+    print(f"[*] Train {len(X_train):,} / Validate {len(validation_idx):,} / Test {len(X_test):,}  "
+          f"({shared:,} domains shared by train and test)")
 
     pos_weight = float((y_train == 0).sum() / max((y_train == 1).sum(), 1))
     ensemble = build_ensemble(scale_pos_weight=pos_weight)
@@ -534,6 +542,14 @@ def run_split(name: str, description: str, X, y, groups, categories,
     ensemble.fit(X_train, y_train)
     train_seconds = time.perf_counter() - started
     print(f"[+] Trained in {train_seconds / 60:.1f} min")
+
+    validation_probabilities = ensemble.predict_proba(X[validation_idx])[:, 1]
+    sweep = []
+    for cutoff in range(5, 101, 5):
+        m = evaluate("sweep", y[validation_idx], validation_probabilities, cutoff / 100)
+        sweep.append({key: m[key] for key in ("threshold", "precision", "recall", "f1",
+                                             "accuracy", "false_positive_rate")})
+    operating_threshold = select_operating_threshold(sweep)
 
     per_model = {}
     for member_name, est in zip([n for n, _ in ensemble.estimators], ensemble.estimators_):
@@ -544,17 +560,6 @@ def run_split(name: str, description: str, X, y, groups, categories,
     probabilities = ensemble.predict_proba(X_test)[:, 1]
     ensemble_metrics = evaluate("ENSEMBLE", y_test, probabilities)
     print_metrics(ensemble_metrics)
-
-    # Threshold sweep, for the operating-point chart in the report.
-    sweep = []
-    for threshold in np.arange(0.05, 0.96, 0.05):
-        m = evaluate("sweep", y_test, probabilities, float(threshold))
-        sweep.append({"threshold": round(float(threshold), 2),
-                      "precision": m["precision"], "recall": m["recall"],
-                      "f1": m["f1"], "accuracy": m["accuracy"],
-                      "false_positive_rate": m["false_positive_rate"]})
-
-    operating_threshold = select_operating_threshold(sweep)
 
     # Per-category recall at the threshold that ships, not at 0.5: this table
     # is read as "what does the deployed detector catch", and answering it at a
@@ -571,13 +576,14 @@ def run_split(name: str, description: str, X, y, groups, categories,
     at_operating = evaluate("ENSEMBLE @ operating", y_test, probabilities,
                             operating_threshold)
     print(f"\n[*] Operating threshold {operating_threshold:.2f} "
-          f"(best F1 with FPR <= {MAX_FALSE_POSITIVE_RATE:.0%})")
+          "(fixed using validation data)")
     print_metrics(at_operating)
 
     result = {
         "name": name,
         "description": description,
         "train_urls": int(len(X_train)),
+        "validation_urls": int(len(validation_idx)),
         "test_urls": int(len(X_test)),
         "domains_in_both_halves": shared,
         "train_seconds": train_seconds,
@@ -587,32 +593,15 @@ def run_split(name: str, description: str, X, y, groups, categories,
         "ensemble_at_operating_threshold": at_operating,
         "per_category_recall": per_category,
         "threshold_sweep": sweep,
+        "threshold_sweep_partition": "validation",
+        "operating_threshold_validation": next(row for row in sweep
+                                               if row["threshold"] == operating_threshold),
     }
     return result, ensemble, probabilities
 
 
-def evaluate_holdout(model, feature_order: list[str], data_dir: str) -> dict | None:
-    """Score a curated set of real URLs the corpora never saw.
-
-    Reported two ways, because they answer different questions:
-
-    * **Model only** -- the 135-feature ensemble's probability. This is what the
-      corpus metrics measure, and it is the number that exposes how much of a
-      corpus score fails to transfer.
-    * **Full offline pipeline** -- the same model plus obfuscation decoding,
-      typosquat detection and the blended 0-100 risk score, i.e. everything the
-      backend does that does not require a network call. This is what a user
-      actually gets.
-
-    The gap between them is the argument for the layered design. The model is
-    trained on 2016-era phishing and has never seen a combosquat on a `.buzz`
-    domain; the typosquat and suspicious-TLD layers catch those without the
-    model's help.
-
-    The phishing half of the holdout is synthesised from documented campaign
-    shapes rather than scraped. Live phishing URLs rot within days and cannot
-    responsibly be committed to a public repository.
-    """
+def evaluate_holdout(model, feature_order: list[str], data_dir: str, threshold: float) -> dict | None:
+    """Replay the curated fixture at the model cutoff and both offline warning levels."""
     path = os.path.join(data_dir, "holdout.csv")
     if not os.path.isfile(path):
         return None
@@ -620,60 +609,38 @@ def evaluate_holdout(model, feature_order: list[str], data_dir: str) -> dict | N
     frame = pd.read_csv(path)
     y = frame["label"].to_numpy()
 
-    X = np.array([[float(extract_features(u).get(n, 0.0)) for n in feature_order]
-                  for u in frame["url"]], dtype=np.float32)
+    extracted = [extract_features(decode_obfuscation(url)["cleaned_url"]) for url in frame["url"]]
+    X = np.array([[float(features[n]) for n in feature_order] for features in extracted],
+                 dtype=np.float32)
     prob = model.predict_proba(X)[:, 1]
-    model_metrics = evaluate("model only", y, prob)
+    model_metrics = evaluate("model only", y, prob, threshold)
 
-    print("\n" + "=" * 72)
-    print("  REAL-WORLD HOLDOUT  (curated, never in any corpus)")
-    print("=" * 72)
+    print("\n[*] Curated holdout (includes synthetic positive examples)")
     print_metrics(model_metrics)
-    print(f"  {'':16} legitimate mean p={prob[y == 0].mean():.3f}   "
-          f"malicious mean p={prob[y == 1].mean():.3f}")
 
-    system_metrics, system_scores = None, None
-    try:
-        import asyncio
-        sys.path.insert(0, os.path.join(os.path.dirname(_DIR), "backend"))
-        from services.scanner import perform_scan
+    async def score_all():
+        scores = []
+        for url in frame["url"]:
+            result = await perform_scan(url, model=model, feature_order=feature_order,
+                                        threshold=threshold)
+            if not result["ml"]["available"]:
+                raise ValueError("The model failed during holdout inference.")
+            scores.append(result["final"]["score"])
+        return np.array(scores, dtype=float)
 
-        async def score_all():
-            out = []
-            for url in frame["url"]:
-                result = await perform_scan(url, model=model, feature_order=feature_order)
-                out.append(result["final"]["score"])
-            return out
-
-        system_scores = np.array(asyncio.run(score_all()), dtype=float)
-        # "Flagged" means the UI shows anything other than green. A suspicious
-        # banner is the product working, not a miss.
-        system_metrics = evaluate("full pipeline", y, system_scores / 100.0,
-                                  threshold=(SAFE_MAX + 1) / 100.0)
-        print_metrics(system_metrics)
-        print(f"  {'':16} legitimate mean score={system_scores[y == 0].mean():.1f}   "
-              f"malicious mean score={system_scores[y == 1].mean():.1f}")
-    except Exception as exc:
-        print(f"  [!] full-pipeline holdout unavailable: {exc}")
-
-    reference = system_scores / 100.0 if system_scores is not None else prob
-    cutoff = (SAFE_MAX + 1) / 100.0 if system_scores is not None else 0.5
-    errors = [{"url": u, "label": int(l), "model_probability": round(float(p), 3),
-               "system_score": int(s) if system_scores is not None else None,
-               "note": str(n)}
-              for u, l, p, s, n in zip(frame["url"], y, prob,
-                                       system_scores if system_scores is not None else prob,
-                                       frame["note"])
-              if (float(s) / (100.0 if system_scores is not None else 1.0) >= cutoff) != bool(l)]
-
-    if errors:
-        print(f"\n  {len(errors)} full-pipeline error(s):")
-        for e in errors[:14]:
-            kind = "FALSE POSITIVE" if e["label"] == 0 else "MISSED"
-            print(f"    score={e['system_score']:>3}  model={e['model_probability']:.3f}  "
-                  f"{kind:<15} {e['url'][:58]}")
-    else:
-        print("\n  no full-pipeline errors")
+    system_scores = asyncio.run(score_all())
+    warning_cutoff = (SAFE_MAX + 1) / 100.0
+    system_metrics = evaluate("offline warning", y, system_scores / 100.0, warning_cutoff)
+    malicious_metrics = evaluate("offline malicious", y, system_scores / 100.0,
+                                 (SUSPICIOUS_MAX + 1) / 100.0)
+    print_metrics(system_metrics)
+    print_metrics(malicious_metrics)
+    errors = [
+        {"row": row, "label": int(label), "model_probability": round(float(probability), 3),
+         "system_score": int(score)}
+        for row, (label, probability, score) in enumerate(zip(y, prob, system_scores, strict=True), 1)
+        if (score / 100.0 >= warning_cutoff) != bool(label)
+    ]
 
     return {
         "n": int(len(frame)),
@@ -681,14 +648,49 @@ def evaluate_holdout(model, feature_order: list[str], data_dir: str) -> dict | N
         "malicious": int((y == 1).sum()),
         "model_only": model_metrics,
         "full_pipeline": system_metrics,
+        "offline_malicious": malicious_metrics,
         "model_legit_mean_probability": float(prob[y == 0].mean()),
         "model_malicious_mean_probability": float(prob[y == 1].mean()),
-        "system_legit_mean_score": (float(system_scores[y == 0].mean())
-                                    if system_scores is not None else None),
-        "system_malicious_mean_score": (float(system_scores[y == 1].mean())
-                                        if system_scores is not None else None),
+        "system_legit_mean_score": float(system_scores[y == 0].mean()),
+        "system_malicious_mean_score": float(system_scores[y == 1].mean()),
         "errors": errors,
     }
+
+
+def collect_data_hashes(data_dir: str) -> dict[str, str]:
+    hashes = {}
+    for filename in DATASET_FILES:
+        path = Path(data_dir) / filename
+        if path.is_file():
+            with path.open("rb") as source:
+                hashes[filename] = hashlib.file_digest(source, "sha256").hexdigest()
+    return hashes
+
+
+def matrix_cache_key(data_hashes: dict[str, str]) -> str:
+    fingerprint = hashlib.sha256(json.dumps(data_hashes, sort_keys=True).encode())
+    for source in (Path(__file__), Path(__file__).with_name("feature_extractor.py")):
+        fingerprint.update(source.read_bytes())
+    for dependency in ("numpy", "pandas", "tldextract", "idna"):
+        fingerprint.update(f"{dependency}=={version(dependency)}\n".encode())
+    return fingerprint.hexdigest()
+
+
+def load_cached_matrix(path: Path, cache_key: str) -> tuple[np.ndarray, ...] | None:
+    if not path.is_file():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as cached:
+            if cached["cache_key"].item() != cache_key:
+                return None
+            arrays = tuple(cached[key] for key in ("X", "y", "groups", "categories", "sources"))
+            matrix, *columns = arrays
+            if (matrix.ndim == 2 and matrix.shape[1] == len(FEATURE_NAMES)
+                    and all(column.shape == (len(matrix),) for column in columns)):
+                return arrays
+    except (OSError, ValueError, KeyError, EOFError, BadZipFile):
+        pass
+    return None
 
 
 def main() -> None:
@@ -698,27 +700,32 @@ def main() -> None:
                         help="Train on a random subset (fast iteration)")
     parser.add_argument("--no-cache", action="store_true",
                         help="Ignore the cached feature matrix")
+    parser.add_argument("--output-dir", type=Path,
+                        help="Save model, feature contract and metrics together in a separate folder")
     parser.add_argument("--splits", default="both", choices=["grouped", "random", "both"],
                         help="Which evaluation protocol(s) to run")
     args = parser.parse_args()
 
-    os.makedirs(ARTIFACT_DIR, exist_ok=True)
+    output_dir = args.output_dir
+    if output_dir is None and (args.sample or args.splits == "random"):
+        output_dir = Path(ARTIFACT_DIR) / "experiment"
+    features_path = output_dir / "features.json" if output_dir else Path(FEATURES_JSON_PATH)
+    model_path = output_dir / "model.pkl" if output_dir else Path(MODEL_OUTPUT_PATH)
+    metrics_path = output_dir / "metrics.json" if output_dir else Path(METRICS_PATH)
+    cache_path = output_dir / "dataset_cache.npz" if output_dir else Path(CACHE_PATH)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
     print("=" * 72)
     print("  PhishGuard - ML Training Pipeline")
     print("=" * 72)
 
-    cache_usable = (not args.no_cache and not args.sample and os.path.isfile(CACHE_PATH))
-    if cache_usable:
-        print(f"[*] Loading cached feature matrix from {CACHE_PATH}")
-        cached = np.load(CACHE_PATH, allow_pickle=True)
-        X, y, groups, categories, sources = (cached["X"], cached["y"], cached["groups"],
-                                             cached["categories"], cached["sources"])
-        if X.shape[1] != len(FEATURE_NAMES):
-            print(f"[!] Cache has {X.shape[1]} features, extractor has "
-                  f"{len(FEATURE_NAMES)} - rebuilding")
-            cache_usable = False
-
-    if not cache_usable:
+    data_hashes = collect_data_hashes(args.data_dir)
+    cache_key = matrix_cache_key(data_hashes)
+    cached = None if (args.no_cache or args.sample) else load_cached_matrix(cache_path, cache_key)
+    if cached is not None:
+        print(f"[*] Loading verified feature matrix from {cache_path}")
+        X, y, groups, categories, sources = cached
+    else:
         raw = load_and_combine(args.data_dir)
         raw = filter_label_noise(raw, args.data_dir)
         balanced = sample_classes(raw)
@@ -728,12 +735,12 @@ def main() -> None:
             print(f"[*] Sub-sampled to {len(balanced):,} URLs for a fast run")
         X, groups = build_matrix(balanced)
         y = balanced["label"].to_numpy()
-        categories = balanced["category"].to_numpy()
-        sources = balanced["source"].to_numpy()
+        categories = balanced["category"].to_numpy(dtype=str)
+        sources = balanced["source"].to_numpy(dtype=str)
         if not args.sample:
-            np.savez_compressed(CACHE_PATH, X=X, y=y, groups=groups,
-                                categories=categories, sources=sources)
-            print(f"[+] Feature matrix cached to {CACHE_PATH}")
+            np.savez_compressed(cache_path, X=X, y=y, groups=groups.astype(str),
+                                categories=categories, sources=sources, cache_key=cache_key)
+            print(f"[+] Feature matrix cached to {cache_path}")
 
     print(f"\n[*] {len(X):,} URLs, {len(FEATURE_NAMES)} features, "
           f"{len(set(groups)):,} distinct registered domains")
@@ -745,11 +752,10 @@ def main() -> None:
     # is one the model has never seen, which is the situation the extension is
     # actually in: a brand-new phishing domain registered an hour ago.
     if args.splits in ("grouped", "both"):
-        gss = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=RANDOM_STATE)
-        train_idx, test_idx = next(gss.split(X, y, groups=groups))
+        train_idx, validation_idx, test_idx = split_evaluation_indices(y, groups, grouped=True)
         result, model, probabilities = run_split(
-            "grouped", "no registered domain appears in both halves (deployment-realistic)",
-            X, y, groups, categories, train_idx, test_idx)
+            "grouped", "disjoint registered domains for train, validation and test",
+            X, y, groups, categories, train_idx, validation_idx, test_idx)
         splits["grouped"] = result
         shipped_model = model
         print("\n" + classification_report(
@@ -764,16 +770,17 @@ def main() -> None:
     # results use, so it is the only number comparable to the literature. It is
     # also optimistic, because URLs from one host land on both sides.
     if args.splits in ("random", "both"):
-        train_idx, test_idx = train_test_split(
-            np.arange(len(X)), test_size=TEST_SIZE, random_state=RANDOM_STATE, stratify=y)
+        train_idx, validation_idx, test_idx = split_evaluation_indices(y, groups, grouped=False)
         result, model, _ = run_split(
             "random", "stratified random split (comparable to published benchmarks)",
-            X, y, groups, categories, train_idx, test_idx)
+            X, y, groups, categories, train_idx, validation_idx, test_idx)
         splits["random"] = result
         if shipped_model is None:
             shipped_model = model
 
-    holdout = evaluate_holdout(shipped_model, FEATURE_NAMES, args.data_dir)
+    shipped_split = splits.get("grouped") or splits["random"]
+    headline_threshold = shipped_split["operating_threshold"]
+    holdout = evaluate_holdout(shipped_model, FEATURE_NAMES, args.data_dir, headline_threshold)
 
     # -- inference latency -------------------------------------------------- #
     bench = X[:2000]
@@ -781,17 +788,15 @@ def main() -> None:
     shipped_model.predict_proba(bench)
     batch_ms = (time.perf_counter() - started) * 1000 / len(bench)
     started = time.perf_counter()
-    for row in X[:200]:
+    single = X[:200]
+    for row in single:
         shipped_model.predict_proba(row.reshape(1, -1))
-    single_ms = (time.perf_counter() - started) * 1000 / 200
+    single_ms = (time.perf_counter() - started) * 1000 / len(single)
     print(f"\n[*] Inference: {single_ms:.2f} ms/URL single, {batch_ms:.4f} ms/URL batched")
 
     # -- persist ------------------------------------------------------------ #
-    shipped_split = splits.get("grouped") or splits.get("random")
-    headline_threshold = shipped_split["operating_threshold"]
-
-    joblib.dump(shipped_model, MODEL_OUTPUT_PATH, compress=3)
-    with open(FEATURES_JSON_PATH, "w", encoding="utf-8") as fh:
+    joblib.dump(shipped_model, model_path, compress=3)
+    with features_path.open("w", encoding="utf-8") as fh:
         json.dump({
             "_purpose": "Ordered feature columns - MUST match model.pkl",
             "_generated_by": "ml/train.py",
@@ -803,10 +808,12 @@ def main() -> None:
             "operating_threshold": headline_threshold,
             "max_false_positive_rate": MAX_FALSE_POSITIVE_RATE,
         }, fh, indent=2)
-    write_model_manifest(Path(MODEL_OUTPUT_PATH), Path(FEATURES_JSON_PATH))
+    write_model_manifest(model_path, features_path)
 
     metrics = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "training_provenance": {"seed": RANDOM_STATE, "data_sha256": data_hashes,
+                                "feature_cache_key": cache_key, "requested_sample": args.sample},
         "dataset": {
             "total_urls": int(len(X)),
             "malicious": int(y.sum()),
@@ -832,12 +839,12 @@ def main() -> None:
     metrics["per_model"] = headline["per_model"]
     metrics["per_category_recall"] = headline["per_category_recall"]
 
-    with open(METRICS_PATH, "w", encoding="utf-8") as fh:
+    with metrics_path.open("w", encoding="utf-8") as fh:
         json.dump(metrics, fh, indent=2)
 
-    print(f"\n[+] Model   -> {MODEL_OUTPUT_PATH}")
-    print(f"[+] Features-> {FEATURES_JSON_PATH}")
-    print(f"[+] Metrics -> {METRICS_PATH}")
+    print(f"\n[+] Model   -> {model_path}")
+    print(f"[+] Features-> {features_path}")
+    print(f"[+] Metrics -> {metrics_path}")
     if "grouped" in splits and "random" in splits:
         g = splits["grouped"]["ensemble"]
         r = splits["random"]["ensemble"]

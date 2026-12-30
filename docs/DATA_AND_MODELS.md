@@ -46,6 +46,13 @@ untrusted model does not establish its origin. The legacy reference manifest
 records the exact historical model and a verified runtime, and is retained
 for existing local copies.
 
+Use `--output-dir` to keep an evaluation run separate from the active model.
+Sampled and random-only runs default to `ml/artifacts/experiment/`. The
+grouped evaluation reserves separate fit, threshold-validation and test
+partitions with disjoint registered domains. Metrics record source hashes,
+the seed and the threshold-validation results. The bundled fixture includes
+synthetic positive examples. It does not establish live campaign recall.
+
 Missing or invalid models put the scanner in a degraded mode. Heuristic
 and explicitly requested enrichment signals are still reported. If the
 evidence is insufficient, the result is `indeterminate`.

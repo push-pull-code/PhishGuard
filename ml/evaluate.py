@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from palette import (BASELINE, GRID, INK, INK_MUTED, INK_SECONDARY, SEQUENTIAL,  # noqa: E402
                      SERIES, STATUS, SURFACE, apply_matplotlib_style)
+from ml.model_bundle import ModelBundleError, load_verified_model  # noqa: E402
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_DIR)
@@ -194,15 +195,17 @@ def chart_threshold_sweep(metrics: dict) -> None:
                 xytext=(best["threshold"] + 0.06, best["f1"] - 0.16),
                 fontsize=9, color=INK_SECONDARY,
                 arrowprops=dict(arrowstyle="-", color=BASELINE, linewidth=1))
-    ax.axvline(0.5, color=STATUS["warning"], linewidth=1.2, zorder=2)
-    ax.annotate("shipped\nthreshold 0.50", xy=(0.5, 0.52), xytext=(0.53, 0.52),
+    threshold = float(split.get("operating_threshold", 0.5))
+    ax.axvline(threshold, color=STATUS["warning"], linewidth=1.2, zorder=2)
+    ax.annotate(f"operating threshold {threshold:.2f}",
+                xy=(threshold, 0.52), xytext=(threshold + 0.03, 0.52),
                 fontsize=8.5, color=INK_MUTED)
 
     ax.set_xlabel("Decision threshold")
     ax.set_ylabel("Score")
     ax.set_ylim(0.45, 1.02)
-    ax.set_title("Operating point: precision and recall trade against each other\n"
-                 "A phishing blocker pays more for a false alarm than a miss", fontsize=12)
+    partition = split.get("threshold_sweep_partition", "historical test")
+    ax.set_title(f"Precision and recall by threshold ({partition} partition)", fontsize=12)
     ax.legend(ncol=3)
     save(fig, "threshold_sweep.png")
 
@@ -246,13 +249,11 @@ def chart_category_recall(metrics: dict) -> None:
 # --------------------------------------------------------------------------- #
 
 def chart_feature_importance(metrics: dict) -> None:
-    import joblib
-    model_path = os.path.join(_DIR, "model.pkl")
-    if not os.path.isfile(model_path):
+    try:
+        model, names, _ = load_verified_model()
+    except ModelBundleError as exc:
+        print(f"  [!] Feature importance unavailable. {exc}")
         return
-    model = joblib.load(model_path)
-
-    names = metrics["features"]["names"]
     try:
         xgb = dict(zip([n for n, _ in model.estimators], model.estimators_))["xgboost"]
         importances = xgb.feature_importances_

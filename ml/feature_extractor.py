@@ -521,7 +521,9 @@ def registered_domain(url: str) -> str:
         if ":" in host:
             return host.lower()
         ext = _EXTRACT(host)
-        return ".".join(p for p in (ext.domain, ext.suffix) if p) or host.lower()
+        if ext.domain and ext.suffix:
+            return f"{ext.domain}.{ext.suffix}"
+        return host.lower()
     except Exception:
         return ""
 

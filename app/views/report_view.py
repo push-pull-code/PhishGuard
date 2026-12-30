@@ -204,7 +204,8 @@ with tab_threshold:
                               xanchor="right", xshift=-6,
                               font={"size": 10, "color": INK_MUTED})
 
-        layout = plotly_layout("Precision and recall trade against each other", height=420)
+        partition = headline.get("threshold_sweep_partition", "historical test")
+        layout = plotly_layout(f"Precision and recall ({partition} partition)", height=420)
         layout["xaxis"]["title"] = "Decision threshold"
         layout["yaxis"].update({"title": "Score", "range": [0.45, 1.02]})
         figure.update_layout(**layout)
@@ -212,27 +213,19 @@ with tab_threshold:
 
         st.markdown(
             f"""
-The shipped threshold is **{shipped:.2f}**, and it was chosen rather than
-assumed. 0.5 is a default -- the midpoint of a probability nobody calibrated to
-be read that way -- and there this model sits at a
-**{headline['ensemble']['false_positive_rate']:.2%}** false-positive rate,
-above the 5% ceiling the product is held to.
+This run selected **{shipped:.2f}** using the **{partition}** partition.
+The test partition measures how that operating point performs. In current
+training runs, `ml/train.py` selects the threshold on separate validation data
+under a false-positive ceiling, and records the selected threshold alongside
+the model.
 
-So the rule is constraint first, then optimise: discard every threshold over the
-ceiling, take the best F1 among what remains. That is `select_operating_threshold`
-in `ml/train.py`, and the value it picks travels in `ml/features.json`, so the
-backend and this demo cannot drift from the published metrics.
-
-At **{shipped:.2f}** the ensemble reaches precision
+At **{shipped:.2f}** the test partition measured precision
 **{at_operating['precision']:.1%}** at a false-positive rate of
 **{at_operating['false_positive_rate']:.2%}**, against
 **{headline['ensemble']['precision']:.1%}** and
 **{headline['ensemble']['false_positive_rate']:.2%}** at the default.
 
-F1 alone peaks at **{best['threshold']:.2f}** ({best['f1']:.3f}). F1 weights a
-false alarm and a miss equally and this product does not: flagging a bank's real
-login page is what gets the extension uninstalled, while a missed URL still has
-three reputation feeds and the domain-forensics penalties behind it.
+F1 peaks on the displayed sweep at **{best['threshold']:.2f}** ({best['f1']:.3f}).
             """
         )
         st.dataframe(frame.round(4), use_container_width=True, hide_index=True,

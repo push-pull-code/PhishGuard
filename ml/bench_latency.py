@@ -25,6 +25,7 @@ import os
 import statistics
 import sys
 import time
+from pathlib import Path
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_DIR)
@@ -36,7 +37,7 @@ from app.engine import load_model  # noqa: E402
 from services.cache import LRUCache  # noqa: E402
 from services.scanner import configured_enrichment, perform_scan  # noqa: E402
 
-OUTPUT_PATH = os.path.join(_DIR, "artifacts", "latency.json")
+OUTPUT_PATH = Path(_DIR) / "artifacts" / "latency-local.json"
 
 # A spread of real shapes: short and long, bare and deep, resolvable and not.
 URLS = [
@@ -117,14 +118,14 @@ async def run(with_network: bool) -> dict:
         print("    (WHOIS is commonly blocked on cloud hosts; a degraded lookup")
         print("     still counts, because that is what a user would get.)")
         cold = []
-        for url in URLS:
+        for index, url in enumerate(URLS, 1):
             started = time.perf_counter()
             payload = await perform_scan(url, model=model, feature_order=order,
                                          enrichment=sources, threshold=threshold)
             elapsed = (time.perf_counter() - started) * 1000
             cold.append(elapsed)
             available = payload["final"].get("sources_available") or []
-            print(f"    {elapsed:>8.0f} ms  {len(available)} source(s)  {url[:54]}")
+            print(f"    {elapsed:>8.0f} ms  {len(available)} source(s)  case {index}")
         results["cold_with_network"] = summarise(cold)
         print(f"    mean {results['cold_with_network']['mean_ms']}ms  "
               f"p50 {results['cold_with_network']['p50_ms']}ms  "
@@ -136,7 +137,9 @@ async def run(with_network: bool) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Measure scan latency")
     parser.add_argument("--network", action="store_true",
-                        help="Include live DNS, WHOIS and reputation lookups")
+                        help="Include the sources selected in ENABLED_ENRICHMENT")
+    parser.add_argument("--output", type=Path, default=OUTPUT_PATH,
+                        help="Write the benchmark results here")
     args = parser.parse_args()
 
     results = asyncio.run(run(args.network))
@@ -145,10 +148,10 @@ def main() -> None:
 
     results["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
     results["network_included"] = args.network
-    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
-    with open(OUTPUT_PATH, "w", encoding="utf-8") as fh:
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("w", encoding="utf-8") as fh:
         json.dump(results, fh, indent=2)
-    print(f"\n[+] Written to {os.path.relpath(OUTPUT_PATH, _ROOT)}")
+    print(f"\n[+] Written to {args.output}")
 
 
 if __name__ == "__main__":

@@ -18,6 +18,8 @@ backend/.env
 ml/model.pkl
 ml/model.manifest.json
 ml/artifacts/dataset_cache.npz
+ml/artifacts/experiment/
+ml/artifacts/latency-local.json
 ml/artifacts/train_full.log
 ml/data/*
 !ml/data/holdout.csv
