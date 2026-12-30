@@ -11,7 +11,7 @@ with or without the backend.
 
 ```bash
 pip install -r backend/requirements.txt -r requirements-demo.txt
-streamlit run app/streamlit_app.py
+streamlit run app/streamlit_app.py --server.address 127.0.0.1
 ```
 
 Opens on <http://localhost:8501>.
@@ -22,20 +22,22 @@ The sidebar tells you which one you are in.
 
 | Mode | When | What you get |
 |---|---|---|
-| **Local** | No backend reachable | Everything except the server-side cache counters. The demo imports `services.scanner` and runs the identical pipeline in-process. |
+| **Local** | No loopback backend reachable | Analysis runs in-process. A verified local model enables ML confidence. |
 | **API** | `python backend/main.py` is running | The above, plus live LRU-cache and request-coalescing metrics on the **Cache & latency** page. |
 
 To get API mode, start the backend in a second terminal first:
 
 ```bash
 python backend/main.py          # terminal 1
-streamlit run app/streamlit_app.py   # terminal 2
+streamlit run app/streamlit_app.py --server.address 127.0.0.1   # terminal 2
 ```
 
-Point the demo somewhere else with `PHISHGUARD_API`:
+A shared API uses HTTPS and a bearer token. Set `PHISHGUARD_API_TOKEN` in the
+demo environment and use `PHISHGUARD_API` to supply the base URL.
+Offline scans stay in-process when the configured API is remote.
 
 ```bash
-PHISHGUARD_API=http://192.168.1.50:8000 streamlit run app/streamlit_app.py
+PHISHGUARD_API=https://scanner.example.org streamlit run app/streamlit_app.py --server.address 127.0.0.1
 ```
 
 > **Why two modes?** `services/scanner.py` is framework-free, so both the API
@@ -126,15 +128,11 @@ with the first version of this project.
 1. Push to GitHub.
 2. On [share.streamlit.io](https://share.streamlit.io), point a new app at
    `app/streamlit_app.py`.
-3. Set **Python 3.11+** and requirements to `requirements-demo.txt`.
+3. Set **Python 3.12** and use the root `requirements.txt`.
 
-The app runs in local mode there. `ml/model.pkl` is committed (~4 MB), so no
-training step is needed at deploy time.
-
-**Caveats on a cloud host**: outbound WHOIS (port 43) is usually blocked, so
-those lookups report unavailable and are dropped from the score — by design, not
-silently. Set `VIRUSTOTAL_API_KEY` and `PHISHTANK_API_KEY` in the app's secrets
-to enable those feeds.
+The app runs in local mode. Supply a verified model with deployment rights
+to enable ML scoring. The default remains offline. Network enrichment
+requires both source configuration and a selection on the scan form.
 
 ---
 
@@ -142,7 +140,7 @@ to enable those feeds.
 
 | Symptom | Cause |
 |---|---|
-| Sidebar says **No model loaded** | `ml/model.pkl` missing — run `python ml/train.py` |
+| The result is **Indeterminate** | Review the available evidence and see [Data and models](DATA_AND_MODELS.md) if you need a verified local model. |
 | **Model report** is empty | `ml/artifacts/metrics.json` missing — same fix |
 | Stuck in local mode | Backend not running, or `PHISHGUARD_API` points elsewhere. Check `curl http://localhost:8000/health/` |
 | WHOIS always unavailable | Port 43 blocked by your network. Expected on most cloud hosts |

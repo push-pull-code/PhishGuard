@@ -129,9 +129,9 @@ st.markdown(
 |---|---|
 | A new TLS handshake per reputation lookup | One pooled `httpx.AsyncClient` for the process |
 | 10,000 Levenshtein comparisons per scan | Length-bucketed brand index — distance can't be less than the length difference, so only ±2 buckets are checked. 0.29 ms cold |
-| Re-scanning a domain already scanned | LRU cache with TTL, keyed on registered domain |
+| Re-scanning a URL | LRU cache keyed by URL and scan options |
 | Ten tabs opening one domain at once | In-flight coalescing — nine callers await the first one's task |
-| Re-opening the popup re-scans | IndexedDB cache in the extension service worker |
+| Re-opening the popup | In-memory cache in the extension service worker |
 | Model load on every request | Loaded once in the FastAPI lifespan |
 
 VirusTotal deserves a specific mention: the original code `POST`ed the URL for a

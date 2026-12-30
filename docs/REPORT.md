@@ -1,5 +1,9 @@
 # PhishGuard — technical report
 
+This report documents the historical `2b2b6b0` model and benchmark.
+See [Architecture](ARCHITECTURE.md) for current request behavior and
+[Data and models](DATA_AND_MODELS.md) for the current training protocol.
+
 [← README](../README.md) · [Architecture](ARCHITECTURE.md) · [Feature reference](FEATURES.md) · [Demo guide](DEMO.md) · [Requirements](PRD.md) · [Roadmap](ROADMAP.md)
 
 ---
