@@ -1,5 +1,8 @@
 # Final release-readiness report
 
+This report records the reviewed December snapshot. The maintainer subsequently
+approved MIT for their code. See the [current release and licensing status](RELEASE_READINESS.md).
+
 **Decision · Hold publishing.** The offline alpha built and installed
 successfully. Code licensing and historical data and model rights still
 need clearance. The optional demo also has an unpatched dependency advisory.

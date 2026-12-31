@@ -41,8 +41,8 @@ and documentation tasks with reproducible acceptance checks. The
 3. For model or evaluation changes, record the input provenance, split
    protocol, threshold, baseline and false-positive tradeoff.
 4. Identify the source and permission for third-party code, data, weights
-   or assets in the pull request. The project's code license and historical
-   third-party rights are under review. [Release and licensing status](docs/RELEASE_READINESS.md)
+   or assets in the pull request. See the [MIT License](LICENSE) and
+   [release and licensing status](docs/RELEASE_READINESS.md) for the scope of the license.
 
 Use synthetic or redacted examples. Keep raw corpora, model weights, API
 keys and real scan history out of commits and issue bodies.

@@ -93,9 +93,9 @@ Node.js, and dependency audits for the backend and demo.
 
 [Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md)
 
-## License status
+## License
 
-A code license is pending contributor-rights verification. Historical corpora
-and weights are excluded from current checkouts. Their redistribution rights
-and the status of earlier Git history are tracked separately.
-[Release and licensing status](docs/RELEASE_READINESS.md)
+Ayush Kumar’s PhishGuard code is available under the [MIT License](LICENSE).
+Third-party components retain their own terms. See the [extension notices](extension/THIRD_PARTY_LICENSES.txt).
+Historical datasets and model weights are outside this license grant and are
+excluded from the current checkout and offline package. [Release and licensing status](docs/RELEASE_READINESS.md)

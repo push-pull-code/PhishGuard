@@ -1,18 +1,18 @@
 # Release and licensing status
 
-PhishGuard is a public development preview. A release needs a documented
-code license and clearance for the material included in the distribution.
+PhishGuard is a public development preview. Publishing is on hold. The offline
+distribution is limited to the licensed Python package and its packaging files.
 See the [final release-readiness report](FINAL_RELEASE_REVIEW.md) for the
 verified tests, artifact hashes and remaining actions.
 
 | Area | Verified state | Gate |
 | --- | --- | --- |
-| Source code | The maintainer confirmed the historical commit identities are theirs. The [mailmap](../.mailmap) groups those identities in Git reports. Earlier README revisions named MIT. The repository has no root license grant. | Confirm the rights to any other retained source or assets and record the maintainer's selected code license and copyright notice. |
+| Source code | Ayush Kumar approved the [MIT License](../LICENSE) for their PhishGuard code. The [mailmap](../.mailmap) groups the maintainer's historical Git identities. The offline package declares MIT and includes the license text. | Review any additional third-party material before adding it to a distribution. |
 | Dependencies and vendored assets | The backend uses RapidFuzz in place of the earlier GPL Levenshtein wrapper. The extension stylesheet matches the tagged Tailwind CSS distribution, and the Tailwind CSS and modern-normalize notices are included with the extension. | Review the exact resolved dependencies and notices for the proposed distribution and platform. [Extension notices](../extension/THIRD_PARTY_LICENSES.txt) |
-| Training snapshots and model weights | Current checkouts exclude the source corpora and serialized weights. The project retains a curated regression fixture and historical benchmark metadata. | Verify rights for the exact training snapshots and derived model. If those rights are unavailable, train a release model on inputs with documented permissions. |
+| Training snapshots and model weights | The source corpora and serialized weights are excluded from the checkout and offline package. The checkout retains a curated regression fixture and historical benchmark metadata outside the package. | Keep assets with unverified rights out of distributions. Verify snapshot and model rights before any future distribution that includes them. |
 | Git history | Earlier public Git objects contain dataset snapshots and model weights. CI checks which files are tracked in the current checkout. | Review historical assets with the owners and coordinate repository history remediation where needed. |
 | Optional demo dependency | Pillow 13.0.0 is the latest verified release and is affected by `CVE-2026-137940`. The advisory lists no published patched version. The backend-only installation excludes Pillow. | Install and audit the first fixed demo dependency release when it is available. |
-| Package distribution | The offline library and CLI build as `phishguard-triage` version `0.1.0a1`. The name returned no project on either index when checked. | Recheck availability and rerun the artifact checks after the rights review. See [Packaging](PACKAGING.md). |
+| Package distribution | The offline library and CLI build as `phishguard-triage` version `0.1.0a1`. The name returned no project on either index when checked. | Recheck name availability before the first upload and obtain explicit publishing authorization. See [Packaging](PACKAGING.md). |
 
 ## Dependency audit
 

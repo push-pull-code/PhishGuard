@@ -8,6 +8,8 @@ version = "0.1.0a1"
 description = "Offline URL triage with inspectable lexical and impersonation signals"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = ["idna>=3.15", "RapidFuzz>=3.0", "tldextract>=5.1"]
 classifiers = [
     "Development Status :: 3 - Alpha",

@@ -3,7 +3,9 @@
 A fresh checkout has a small curated regression fixture in
 `ml/data/holdout.csv`, the feature contract, and historical aggregate
 metrics. Source corpora and serialized weights are kept out of the checkout
-and release artifacts. Local copies from earlier checkouts may still exist
+and release artifacts. The [MIT License](../LICENSE) covers the maintainer's
+code. The offline wheel and source distribution also exclude the regression
+fixture and benchmark metadata. Local copies from earlier checkouts may still exist
 on disk. Historical Git objects may contain those files.
 
 ## Prepare training inputs
