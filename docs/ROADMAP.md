@@ -36,8 +36,7 @@ Evaluate demand for a supported API deployment, container image and
 browser-store extension. Review each surface's privacy, load and maintenance
 requirements before committing to it.
 
-## Starter contributions
+## Starter contributions and launch preparation
 
-- Add offline parser regressions using reserved domains.
-- Check response fields against the [integration examples](INTEGRATION.md).
-- Improve benchmark reporting on reproducible, authorized inputs.
+- [Starter issue drafts](STARTER_ISSUES.md)
+- [Launch draft, communities and integration opportunities](LAUNCH_PLAN.md)

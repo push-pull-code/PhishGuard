@@ -28,14 +28,9 @@ your change specifically needs to exercise training or inference.
 
 ## Find work
 
-- Reproduce a parser or UI issue with a URL on `example.org` or a synthetic
-  `.test` hostname.
-- Improve an example or update an API response description against the
-  running OpenAPI schema.
-- Add a regression test for an existing behavior gap in validation, caching
-  or offline mode.
-
-The [roadmap](docs/ROADMAP.md) tracks larger changes and release gates.
+The [starter issue drafts](docs/STARTER_ISSUES.md) describe small testing
+and documentation tasks with reproducible acceptance checks. The
+[roadmap](docs/ROADMAP.md) tracks larger changes and release gates.
 
 ## Propose a change
 
