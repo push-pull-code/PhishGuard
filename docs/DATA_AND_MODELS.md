@@ -15,7 +15,7 @@ The training loader recognizes these optional inputs.
 
 | File | Source |
 | --- | --- |
-| `iscx_url_2016.csv` | ISCX URL 2016 mirror. Verify the exact version and terms with the original source. |
+| `iscx_url_2016.csv` | The referenced Kaggle mirror reports version 1 and CC0. A confirmed match between that listing and the saved snapshot, and upstream permission covering the intended use, are still needed. [Kaggle metadata](https://api.kaggle.com/v1/datasets/view/teseract/urldataset) · [UNB dataset page](https://www.unb.ca/cic/datasets/url-2016.html) |
 | `tranco_top1m.csv` | Tranco ranking. Record the persistent list ID and date. Popularity is a label proxy. |
 | `urlhaus.csv` | URLhaus malware URL export. The Community API uses an Auth-Key and has separate commercial terms. |
 | `phishtank.csv` | PhishTank verified phishing export. Check the current terms for the snapshot and use. |
