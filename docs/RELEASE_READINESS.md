@@ -2,6 +2,8 @@
 
 PhishGuard is a public development preview. A release needs a documented
 code license and clearance for the material included in the distribution.
+See the [final release-readiness report](FINAL_RELEASE_REVIEW.md) for the
+verified tests, artifact hashes and remaining actions.
 
 | Area | Verified state | Gate |
 | --- | --- | --- |
