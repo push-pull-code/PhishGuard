@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+from html import escape
 
 import streamlit as st
 
@@ -27,6 +28,8 @@ VERDICT = {
                    "blurb": "Some indicators fired. Treat with caution."},
     "malicious": {"icon": "🚨", "label": "MALICIOUS", "colour": STATUS["malicious"],
                   "blurb": "Strong indicators of a phishing or malware URL."},
+    "indeterminate": {"icon": "?", "label": "INDETERMINATE", "colour": INK_MUTED,
+                      "blurb": "There is insufficient evidence for a verdict."},
 }
 
 EXAMPLES = {
@@ -92,7 +95,8 @@ def inject_css() -> None:
 
 
 def verdict_card(level: str, score: int, confidence: float | None) -> None:
-    meta = VERDICT.get(level, VERDICT["safe"])
+    meta = VERDICT.get(level, VERDICT["indeterminate"])
+    display_score = score if level != "indeterminate" else "—"
     confidence_text = (f"Model confidence {confidence:.1%}"
                        if confidence is not None else "Model unavailable")
     st.markdown(
@@ -105,7 +109,7 @@ def verdict_card(level: str, score: int, confidence: float | None) -> None:
             <p>{meta['blurb']} &nbsp;·&nbsp; {confidence_text}</p>
           </div>
           <div class="pg-score">
-            <div class="n" style="color:{meta['colour']}">{score}</div>
+            <div class="n" style="color:{meta['colour']}">{display_score}</div>
             <div class="d">risk / 100</div>
           </div>
         </div>
@@ -118,7 +122,7 @@ def risk_gauge(score: int, level: str):
     """Gauge for the 0-100 risk score, banded by the backend's thresholds."""
     import plotly.graph_objects as go
 
-    colour = VERDICT.get(level, VERDICT["safe"])["colour"]
+    colour = VERDICT.get(level, VERDICT["indeterminate"])["colour"]
     figure = go.Figure(go.Indicator(
         mode="gauge+number",
         value=score,
@@ -179,7 +183,7 @@ def contributions_chart(contributions: dict, forensic_penalty: float):
 
 def reasons_list(reasons: list[str]) -> None:
     for reason in reasons:
-        st.markdown(f'<div class="pg-reason">{reason}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="pg-reason">{escape(str(reason))}</div>', unsafe_allow_html=True)
 
 
 def metric_row(items: list[tuple[str, str]]) -> None:

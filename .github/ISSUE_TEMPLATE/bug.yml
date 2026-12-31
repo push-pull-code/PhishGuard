@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a reproducible problem with PhishGuard
+body:
+  - type: markdown
+    attributes:
+      value: Use the security policy for vulnerabilities. Keep credentials, private URLs, and production logs out of this issue.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: Include the expected behavior and the observed result.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Use a reserved domain such as example.org or a synthetic example.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit or version, OS, Python version, and the interface used
+      placeholder: 'Commit abc1234, Windows, Python 3.12, loopback API'
+    validations:
+      required: true

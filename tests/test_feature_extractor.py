@@ -234,6 +234,15 @@ class TestObfuscationDecoding:
         result = decode_obfuscation("http://example.com/%61%62%63")
         assert "percent_encoding" in result["obfuscation_techniques_found"]
 
+    def test_encoded_path_and_query_stay_in_their_components(self):
+        url = "https://example.com/path%3Fname%23tag?next=%2Fother"
+        result = decode_obfuscation(url)
+        assert result["cleaned_url"] == url
+
+    def test_decode_numeric_host_without_replacing_matching_userinfo(self):
+        url = "http://0xc0a80101@0xc0a80101/path/0xc0a80101"
+        assert decode_obfuscation(url)["cleaned_url"] == "http://0xc0a80101@192.168.1.1/path/0xc0a80101"
+
     def test_at_sign_trick_flagged(self):
         result = decode_obfuscation("http://192.168.1.1@evil.com/x")
         assert "at_sign_trick" in result["obfuscation_techniques_found"]
@@ -262,6 +271,7 @@ class TestRegisteredDomain:
         ("http://a.b.c.example.co.uk/", "example.co.uk"),
         ("example.com/path", "example.com"),
         ("https://en.wikipedia.org/wiki/X", "wikipedia.org"),
+        ("https://one.example.test/path", "one.example.test"),
     ])
     def test_extracts_registrable_domain(self, url, expected):
         assert registered_domain(url) == expected

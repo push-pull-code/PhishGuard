@@ -1,6 +1,6 @@
 # Streamlit demo (app/streamlit_app.py). Install alongside backend/requirements.txt.
+-c backend/security-constraints.txt
 streamlit>=1.40
 plotly>=5.22
 pandas>=2.2
 numpy>=1.26
-requests>=2.32

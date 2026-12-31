@@ -1,0 +1,6 @@
+prune ml
+prune app
+prune backend
+prune extension
+prune tests
+prune docs

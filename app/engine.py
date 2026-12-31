@@ -16,11 +16,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import sys
 import time
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+import httpx
 
 _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_APP_DIR)
@@ -28,17 +33,19 @@ for path in (_ROOT, os.path.join(_ROOT, "backend")):
     if path not in sys.path:
         sys.path.insert(0, path)
 
-from services.scanner import DEFAULT_THRESHOLD  # noqa: E402
+from services.scanner import (DEFAULT_THRESHOLD, ENRICHMENT_SOURCES, EnrichmentSource,
+                              configured_enrichment)  # noqa: E402
+from ml.model_bundle import ModelBundleError, load_verified_model  # noqa: E402
 
-MODEL_PATH = os.path.join(_ROOT, "ml", "model.pkl")
-FEATURES_PATH = os.path.join(_ROOT, "ml", "features.json")
 METRICS_PATH = os.path.join(_ROOT, "ml", "artifacts", "metrics.json")
-DEFAULT_API = os.environ.get("PHISHGUARD_API", "http://localhost:8000")
+DEFAULT_API = "http://127.0.0.1:8000"
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 
 @dataclass
 class EngineStatus:
-    mode: str                       # "api" | "local" | "unavailable"
+    mode: str                       # "api" or "local"
     detail: str
     model_loaded: bool = False
     feature_count: int = 0
@@ -51,27 +58,12 @@ class EngineStatus:
 # --------------------------------------------------------------------------- #
 
 def load_model():
-    """Load the ensemble, its feature order and its threshold.
-
-    Returns `(model, feature_order, threshold)`. The threshold comes out of
-    `features.json` rather than being a constant here because it is fitted
-    alongside the model -- retrain on different data and the point that meets
-    the false-positive ceiling moves. A stale hardcoded 0.5 next to a model
-    chosen for 0.6 would silently report a different verdict than the one the
-    metrics describe.
-    """
-    if not os.path.isfile(MODEL_PATH):
+    """Load the verified local model, or return the degraded-mode contract."""
+    try:
+        return load_verified_model()
+    except ModelBundleError as exc:
+        logger.warning("Model unavailable. %s", exc)
         return None, [], DEFAULT_THRESHOLD
-    import joblib
-    model = joblib.load(MODEL_PATH)
-    order: list[str] = []
-    threshold = DEFAULT_THRESHOLD
-    if os.path.isfile(FEATURES_PATH):
-        with open(FEATURES_PATH, encoding="utf-8") as fh:
-            contract = json.load(fh)
-        order = contract.get("features", [])
-        threshold = float(contract.get("operating_threshold", DEFAULT_THRESHOLD))
-    return model, order, threshold
 
 
 def load_metrics() -> dict:
@@ -92,6 +84,16 @@ class ScanEngine:
     def __init__(self, api_base: str | None = DEFAULT_API, prefer_api: bool = True):
         self.api_base = (api_base or "").rstrip("/") or None
         self.prefer_api = prefer_api
+        endpoint = urlsplit(self.api_base or "")
+        self._local_api = endpoint.hostname in ("localhost", "127.0.0.1")
+        if self.api_base and (endpoint.scheme != "https" and
+                              (not self._local_api or endpoint.scheme != "http")):
+            raise ValueError("Remote PhishGuard API connections require HTTPS.")
+        if endpoint.username is not None or endpoint.query or endpoint.fragment:
+            raise ValueError("PHISHGUARD_API must be an API base URL without credentials or query.")
+        token = os.environ.get("PHISHGUARD_API_TOKEN", "").strip()
+        self._api_headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._local_sources = configured_enrichment()
         self._model = None
         self._feature_order: list[str] = []
         self._threshold = DEFAULT_THRESHOLD
@@ -120,100 +122,107 @@ class ScanEngine:
 
     # -- mode detection ---------------------------------------------------- #
 
-    def api_reachable(self, timeout: float = 1.2) -> bool:
+    def _api_health(self, *, allow_remote: bool = False) -> dict | None:
         if not (self.api_base and self.prefer_api):
-            return False
+            return None
+        if not self._local_api and not allow_remote:
+            return None
         try:
-            import requests
-            response = requests.get(f"{self.api_base}/health/", timeout=timeout)
-            return response.status_code == 200
-        except Exception:
-            return False
+            response = httpx.get(f"{self.api_base}/health/", headers=self._api_headers,
+                                 timeout=1.2, trust_env=False)
+            response.raise_for_status()
+            health = response.json()
+            if isinstance(health, dict) and "model_loaded" in health:
+                return health
+        except (httpx.HTTPError, ValueError):
+            return None
+        return None
+
+    def enrichment_sources(self) -> tuple[EnrichmentSource, ...]:
+        health = self._api_health()
+        if health is None:
+            return self._local_sources
+        return tuple(source for source in ENRICHMENT_SOURCES if source in health.get("enrichment", ()))
 
     def status(self) -> EngineStatus:
         warnings: list[str] = []
-        if self.api_reachable():
+        health = self._api_health()
+        if health is not None:
             return EngineStatus(
                 mode="api",
                 detail=f"Connected to the PhishGuard API at {self.api_base}. "
-                       f"Scans exercise the real server-side LRU cache and "
-                       f"request coalescing.",
-                model_loaded=True,
-                feature_count=len(self.feature_order) or 135,
+                       + ("Scans use the server cache." if self._local_api
+                          else "Offline scans stay in this process."),
+                model_loaded=bool(health["model_loaded"]),
+                feature_count=health.get("features", 0),
                 api_base=self.api_base,
+                warnings=[] if health["model_loaded"] else ["The API has no verified model loaded."],
             )
 
-        if self.model is not None:
-            if not self.feature_order:
-                warnings.append("features.json is missing; feature order falls back "
-                                "to extractor order, which may not match the model.")
-            return EngineStatus(
-                mode="local",
-                detail="No backend reachable, so the demo is running the identical "
-                       "pipeline in-process. Everything works; the server-side "
-                       "cache and coalescing counters are the only things missing.",
-                model_loaded=True,
-                feature_count=len(self.feature_order),
-                warnings=warnings,
-            )
-
+        model_loaded = self.model is not None
+        if not model_loaded:
+            warnings.append("No verified model is installed. Heuristics remain available. "
+                            "Scans with insufficient evidence are indeterminate.")
         return EngineStatus(
-            mode="unavailable",
-            detail="No backend is reachable and ml/model.pkl is missing. "
-                   "Run `python ml/train.py` to train the ensemble, or start the "
-                   "API with `python backend/main.py`.",
-            warnings=["Scanning is disabled until a model exists."],
+            mode="local",
+            detail="The scanner is running in this process.",
+            model_loaded=model_loaded,
+            feature_count=len(self.feature_order),
+            warnings=warnings,
         )
 
     # -- scanning ---------------------------------------------------------- #
 
-    def scan(self, url: str, refresh: bool = False, skip_network: bool = False) -> dict:
-        """Scan one URL through whichever mode is available."""
+    def scan(self, url: str, refresh: bool = False, *,
+             enrichment: Collection[EnrichmentSource] = ()) -> dict:
+        """Scan locally or through the API with the requested enrichment."""
         started = time.perf_counter()
-        if self.api_reachable():
+        if self._api_health(allow_remote=bool(enrichment)) is not None:
             try:
-                return self._scan_via_api(url, refresh)
-            except Exception as exc:
-                # Fall through to local rather than failing the demo outright.
-                result = self._scan_locally(url, skip_network)
-                result.setdefault("warnings", []).append(
-                    f"API call failed ({exc}); scanned locally instead.")
+                return self._scan_via_api(url, refresh, enrichment)
+            except httpx.RequestError:
+                if enrichment:
+                    raise RuntimeError("API connection failed during the enrichment request.") from None
+                result = self._scan_locally(url, ())
+                result.setdefault("warnings", []).append("API connection failed. Scanned locally.")
                 return result
 
-        result = self._scan_locally(url, skip_network)
+        if enrichment and self.api_base and self.prefer_api and not self._local_api:
+            raise RuntimeError("The configured remote API is unavailable.")
+        if set(enrichment).difference(self._local_sources):
+            raise ValueError("Requested enrichment is unavailable on this instance.")
+        result = self._scan_locally(url, enrichment)
         result["response_time_ms"] = round((time.perf_counter() - started) * 1000, 2)
         return result
 
-    def _scan_via_api(self, url: str, refresh: bool) -> dict:
-        import requests
-        response = requests.post(
-            f"{self.api_base}/scan/", json={"url": url},
-            params={"refresh": str(refresh).lower()}, timeout=20)
-        response.raise_for_status()
+    def _scan_via_api(self, url: str, refresh: bool, enrichment: Collection[EnrichmentSource]) -> dict:
+        response = httpx.post(
+            f"{self.api_base}/scan/", json={"url": url, "enrichment": list(enrichment)},
+            params={"refresh": str(refresh).lower()}, headers=self._api_headers,
+            timeout=20, trust_env=False)
+        if not response.is_success:
+            raise ValueError(f"Scan rejected by the API (HTTP {response.status_code}).")
         payload = response.json()
         payload["_mode"] = "api"
         return payload
 
-    def _scan_locally(self, url: str, skip_network: bool) -> dict:
+    def _scan_locally(self, url: str, enrichment: Collection[EnrichmentSource]) -> dict:
         from services.scanner import perform_scan
-        if self.model is None:
-            raise RuntimeError("No model available. Run `python ml/train.py` first.")
         payload = asyncio.run(perform_scan(
             url, model=self.model, feature_order=self.feature_order,
-            executor=self._executor, skip_network=skip_network,
+            executor=self._executor, enrichment=enrichment,
             threshold=self.threshold))
         payload["_mode"] = "local"
         payload["cached"] = False
         payload["coalesced"] = False
         return payload
 
-    def scan_many(self, urls: list[str], skip_network: bool = True) -> list[dict]:
-        """Bulk scan. Network lookups are off by default so a 20-URL batch
-        returns in about a second instead of about a minute."""
+    def scan_many(self, urls: list[str], *, enrichment: Collection[EnrichmentSource] = ()) -> list[dict]:
+        """Score URLs with the same enrichment selection."""
         results = []
         for url in urls:
             try:
-                results.append(self.scan(url, skip_network=skip_network))
+                results.append(self.scan(url, enrichment=enrichment))
             except Exception as exc:
                 results.append({"url": url, "error": str(exc)})
         return results
@@ -221,26 +230,15 @@ class ScanEngine:
     # -- observability ----------------------------------------------------- #
 
     def server_metrics(self) -> dict | None:
-        if not self.api_reachable():
+        if self._api_health() is None:
             return None
         try:
-            import requests
-            response = requests.get(f"{self.api_base}/metrics", timeout=3)
+            response = httpx.get(f"{self.api_base}/metrics", headers=self._api_headers,
+                                 timeout=3, trust_env=False)
             response.raise_for_status()
             return response.json()
         except Exception:
             return None
-
-    def clear_server_cache(self) -> bool:
-        if not self.api_reachable():
-            return False
-        try:
-            import requests
-            return requests.post(f"{self.api_base}/scan/cache/clear",
-                                 timeout=5).status_code == 200
-        except Exception:
-            return False
-
 
 def extract_features_for(url: str) -> dict:
     """Feature vector for the Feature Explorer view. No model needed."""

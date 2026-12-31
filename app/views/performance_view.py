@@ -34,7 +34,7 @@ status = engine.status()
 
 st.title("Cache & latency")
 st.caption(
-    "Three layers of caching sit between a user and a scan: IndexedDB in the "
+    "Three layers of caching sit between a user and a scan: a memory cache in the "
     "extension, an LRU cache in the API process, and request coalescing in "
     "both. This page measures what they actually buy."
 )
@@ -198,21 +198,11 @@ st.markdown(
     """
 | Layer | Where | Solves |
 |---|---|---|
-| **IndexedDB cache** | Extension service worker | Re-opening the popup on a site already scanned. Survives popup close and browser restart; `chrome.storage.local` was used before, which has no indexes, so LRU eviction meant reading every record back. |
-| **In-flight dedup** | Extension *and* API | Ten tabs opening the same domain at once. A cache cannot help here -- nothing has been written yet. All ten await one execution. |
-| **Server-side LRU + TTL** | FastAPI process | Every user who visits a domain someone else already scanned. Keyed on registered domain, not full URL, because WHOIS age and DNS records are domain-level facts. |
+| **In-memory cache** | Extension service worker | Repeat scans for an exact URL while the worker is active. |
+| **In-flight dedup** | Extension and API | Concurrent requests for the same analysis await one execution. |
+| **Server-side LRU + TTL** | FastAPI process | Repeat requests for the exact URL and source selection. |
 
-**Why a cache alone is not enough.** The classic cache stampede: with a cold
-cache and ten concurrent requests for the same URL, all ten miss, all ten fire a
-full WHOIS + DNS + three-feed lookup, and all ten write the same result. The
-in-flight registry closes that window by keying on the same domain the cache
-does, so the first caller creates the task and the other nine await it.
-
-**Why the cache key is the registered domain.** Keying on the full URL sounds
-safer, but a user browsing one site produces a new key on every page and the hit
-rate collapses to near zero. The expensive half of a scan -- domain age, DNS,
-reputation -- is identical across every URL on a host, so that is the right
-granularity. The model score is per-URL and cheap, which is why it is not the
-part being cached.
+The complete verdict depends on the URL's path and query. Offline and
+enriched scans use different cache entries.
     """
 )

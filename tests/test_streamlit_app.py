@@ -71,7 +71,7 @@ def test_scan_view_renders_a_verdict_without_touching_the_network():
     keeping the network out of it.
 
     The stub result is not a hand-written dict. It comes from the real pipeline
-    with `skip_network=True`, so if the result *shape* ever changes, this test
+    in offline mode, so if the result shape ever changes, this test
     sees the same change the view does instead of asserting against a fixture
     that has quietly gone stale.
     """
@@ -83,9 +83,23 @@ def test_scan_view_renders_a_verdict_without_touching_the_network():
 
     sample = asyncio.run(perform_scan(
         "http://paypal.com.account-verify.secure-login.cf/webscr?cmd=_login",
-        model=None, skip_network=True))
+        model=None))
 
     with mock.patch.object(ScanEngine, "scan", return_value=sample):
         app = run_view("scan_view.py")
     assert_clean(app, "scan_view.py")
     assert app.title, "scan_view rendered no title"
+
+
+def test_offline_scan_never_probes_a_configured_remote_api(monkeypatch):
+    from app import engine
+
+    scanner = engine.ScanEngine(api_base="https://api.example.test")
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("Offline mode attempted a remote API request")
+
+    monkeypatch.setattr(engine.httpx, "get", unexpected_request)
+    monkeypatch.setattr(scanner, "_scan_locally", lambda url, sources: {"url": url})
+    scanner.enrichment_sources()
+    assert scanner.scan("https://example.test")["url"] == "https://example.test"

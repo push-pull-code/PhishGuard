@@ -24,18 +24,9 @@ from ml.palette import INK_SECONDARY, SERIES, STATUS, SURFACE, plotly_layout
 from streamlit_app import get_engine
 
 engine = get_engine()
-status = engine.status()
 
 st.title("Bulk scan")
-st.caption(
-    "Paste up to 50 URLs. Network lookups are off by default so a batch returns "
-    "in about a second instead of a minute -- the single-URL view is where the "
-    "live DNS, WHOIS and reputation evidence lives."
-)
-
-if status.mode == "unavailable":
-    st.error(status.detail, icon=":material/error:")
-    st.stop()
+st.caption("Analyze up to 50 URLs. External lookups are off by default.")
 
 DEFAULT = """https://www.google.com/
 https://github.com/push-pull-code/PhishGuard
@@ -55,8 +46,10 @@ with left:
     raw = st.text_area("URLs, one per line", value=DEFAULT, height=230,
                        label_visibility="collapsed")
 with right:
-    deep = st.checkbox("Full scan", value=False,
-                       help="Include DNS, WHOIS and reputation lookups. Much slower.")
+    sources = engine.enrichment_sources()
+    enrichment = st.multiselect(
+        "External lookups", sources, disabled=not sources,
+        help="DNS and WHOIS receive domains. Selected reputation providers can receive URLs.")
     run = st.button("Scan all", type="primary", use_container_width=True)
     uploaded = st.file_uploader("or upload .txt / .csv", type=["txt", "csv"])
 
@@ -73,7 +66,7 @@ progress = st.progress(0.0, text=f"Scanning {len(urls)} URLs...")
 rows = []
 for i, url in enumerate(urls):
     try:
-        result = engine.scan(url, skip_network=not deep)
+        result = engine.scan(url, enrichment=enrichment)
         final = result.get("final", {})
         typo = result.get("forensics", {}).get("typosquatting", {})
         rows.append({
@@ -109,7 +102,7 @@ columns[3].metric("✅ Safe", int(counts.get("safe", 0)))
 left, right = st.columns([1, 1.3])
 
 with left:
-    order = ["safe", "suspicious", "malicious", "error"]
+    order = ["safe", "suspicious", "malicious", "indeterminate", "error"]
     present = [v for v in order if v in counts.index]
     figure = go.Figure(go.Bar(
         x=[v.title() for v in present], y=[int(counts[v]) for v in present],

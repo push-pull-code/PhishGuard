@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from services.cache import InFlightRegistry, LatencyRecorder, LRUCache
+from services.cache import InFlightRegistry, LatencyRecorder, LRUCache, ScanCapacityError
 
 
 def run(coro):
@@ -19,6 +19,16 @@ def run(coro):
 
 
 class TestLRUCache:
+    def test_clear_prevents_an_earlier_scan_from_refilling_the_cache(self):
+        async def scenario():
+            cache = LRUCache()
+            generation = cache.generation
+            await cache.clear()
+            await cache.set("url", "old", generation=generation)
+            assert await cache.get("url") is None
+
+        run(scenario())
+
     def test_set_then_get(self):
         async def scenario():
             cache = LRUCache(maxsize=4, ttl_seconds=60)
@@ -95,6 +105,54 @@ class TestLRUCache:
 
 
 class TestInFlightCoalescing:
+    def test_queue_is_bounded_for_distinct_work(self):
+        async def scenario():
+            registry = InFlightRegistry(max_pending=1)
+            started = asyncio.Event()
+            finish = asyncio.Event()
+
+            async def scan():
+                started.set()
+                await finish.wait()
+                return "result"
+
+            first = asyncio.create_task(registry.run("first", scan))
+            await started.wait()
+            with pytest.raises(ScanCapacityError):
+                await registry.run("second", scan)
+            finish.set()
+            assert await first == ("result", False)
+
+        run(scenario())
+
+    def test_disconnected_waiter_does_not_drop_shared_task(self):
+        async def scenario():
+            registry = InFlightRegistry()
+            started = asyncio.Event()
+            finish = asyncio.Event()
+            calls = []
+
+            async def scan():
+                calls.append(1)
+                started.set()
+                await finish.wait()
+                return "result"
+
+            first = asyncio.create_task(registry.run("url", scan))
+            await started.wait()
+            first.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await first
+
+            second = asyncio.create_task(registry.run("url", scan))
+            await asyncio.sleep(0)
+            finish.set()
+            assert await second == ("result", True)
+            assert calls == [1]
+            assert registry.stats["in_flight"] == 0
+
+        run(scenario())
+
     def test_concurrent_identical_calls_execute_once(self):
         """The cache-stampede case: N callers, one execution."""
         calls = []

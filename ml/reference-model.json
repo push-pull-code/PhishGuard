@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "source_revision": "2b2b6b045bef411510180bee8a3140097ff34d64",
+  "model_sha256": "32279c0c939847d3fe4e3feef22b85e4de332d73676998f5a8b9caed725a7ee2",
+  "feature_contract_sha256": "d9b278af41a5f47b92c061bfc3a4eaab22e8687b4bbfadc27e87a8781816de37",
+  "runtime": {
+    "scikit-learn": "1.6.1",
+    "xgboost": "2.1.4",
+    "numpy": "2.5.3",
+    "scipy": "1.16.3",
+    "joblib": "1.5.3"
+  }
+}

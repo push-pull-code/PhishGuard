@@ -1,88 +1,68 @@
-"""Fetch the training corpora that can be fetched.
-
-    python ml/download_data.py
-
-Downloads what is freely available without an API key:
-
-  * **URLhaus** (abuse.ch) -- current malware-distribution URLs, refreshed
-    hourly. Small and genuinely current.
-  * **OpenPhish** community feed -- a rolling window of live phishing URLs,
-    typically a few hundred. Small, but it is the only *modern* phishing source
-    here, and modern is what the 2016 ISCX corpus is not.
-
-Two files it cannot fetch:
-
-  * **ISCX-URL-2016** -- Kaggle login required.
-    https://www.kaggle.com/datasets/teseract/urldataset
-  * **Tranco Top-1M** -- generated list, download the current one.
-    https://tranco-list.eu/
-
-`ml/train.py` skips whatever is missing, so a partial download still trains.
-"""
+"""Download explicitly selected training sources under the operator's terms."""
 
 from __future__ import annotations
 
+import argparse
+import logging
 import os
-import sys
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from urllib.parse import quote
 
 import httpx
 
-_DIR = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(_DIR, "data")
-
-SOURCES = [
-    ("urlhaus.csv", "https://urlhaus.abuse.ch/downloads/csv_online/",
-     "URLhaus current online malware URLs"),
-    ("openphish.txt", "https://openphish.com/feed.txt",
-     "OpenPhish community feed (live phishing URLs)"),
-]
-
-MANUAL = [
-    ("iscx_url_2016.csv", "https://www.kaggle.com/datasets/teseract/urldataset",
-     "ISCX-URL-2016 (Kaggle login required)"),
-    ("tranco_top1m.csv", "https://tranco-list.eu/",
-     "Tranco Top-1M (download the current list)"),
-]
+DATA_DIR = Path(__file__).resolve().parent / "data"
 
 
-def download(filename: str, url: str, description: str) -> bool:
-    target = os.path.join(DATA_DIR, filename)
+def download(client: httpx.Client, url: str, target: Path) -> None:
+    temporary = None
     try:
-        with httpx.Client(timeout=60, follow_redirects=True) as client:
-            response = client.get(url)
+        with client.stream("GET", url) as response:
             response.raise_for_status()
-    except Exception as exc:
-        print(f"  [!] {description}: {type(exc).__name__}: {exc}")
-        return False
-
-    # Write only after a successful fetch, so a network failure cannot leave a
-    # truncated file that `train.py` would then silently train on.
-    with open(target, "wb") as fh:
-        fh.write(response.content)
-    lines = response.text.count("\n")
-    print(f"  [+] {filename:20s} {len(response.content):>10,} bytes  "
-          f"~{lines:,} lines  ({description})")
-    return True
+            with NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+                for chunk in response.iter_bytes():
+                    handle.write(chunk)
+        if temporary.stat().st_size == 0:
+            raise ValueError("source returned an empty file")
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
-def main() -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    print(f"Downloading into {os.path.relpath(DATA_DIR, os.path.dirname(_DIR))}/\n")
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", choices=("urlhaus", "openphish"), action="append",
+                        required=True, help="Download a source you are authorized to use")
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    args = parser.parse_args()
 
-    ok = sum(download(*source) for source in SOURCES)
+    sources = {"openphish": ("https://openphish.com/feed.txt", "openphish.txt")}
+    if "urlhaus" in args.source:
+        key = os.environ.get("URLHAUS_AUTH_KEY", "").strip()
+        if not key:
+            parser.error("Set URLHAUS_AUTH_KEY to download from URLhaus.")
+        sources["urlhaus"] = (
+            f"https://urlhaus-api.abuse.ch/v2/files/exports/{quote(key, safe='')}/recent.csv",
+            "urlhaus.csv",
+        )
 
-    print(f"\n{ok}/{len(SOURCES)} automatic downloads succeeded.")
-    print("\nThese two need a manual download:")
-    for filename, url, description in MANUAL:
-        present = os.path.isfile(os.path.join(DATA_DIR, filename))
-        mark = "present" if present else "MISSING"
-        print(f"  [{mark:>7}] {filename:20s} {url}")
-        if not present:
-            print(f"            {description}")
-
-    print("\nThen run: python ml/train.py")
-    return 0 if ok else 1
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    args.data_dir.mkdir(parents=True, exist_ok=True)
+    failed = False
+    with httpx.Client(timeout=60, follow_redirects=False, trust_env=False) as client:
+        for name in dict.fromkeys(args.source):
+            url, filename = sources[name]
+            try:
+                download(client, url, args.data_dir / filename)
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                print(f"{name} download failed ({type(exc).__name__}).")
+                failed = True
+            else:
+                print(f"Saved {filename}.")
+    return int(failed)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

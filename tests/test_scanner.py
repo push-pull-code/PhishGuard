@@ -16,7 +16,7 @@ import services.scanner as scanner
 @pytest.fixture
 def offline(monkeypatch):
     """Deterministic stand-ins for every outbound call."""
-    async def fake_threat_intel(url: str) -> dict:
+    async def fake_threat_intel(url: str, sources: frozenset[str]) -> dict:
         return {
             "virustotal": {"available": False, "verdict": "unavailable"},
             "urlhaus": {"available": True, "verdict": "clean",
@@ -53,8 +53,19 @@ class TestScanShape:
     def test_works_without_a_model(self, offline):
         """A missing model must degrade to threat-intel-only, not crash."""
         result = run(scanner.perform_scan("https://example.com/", model=None))
-        assert result["ml"]["confidence"] == 0.0
-        assert result["final"]["threat_level"] in ("safe", "suspicious", "malicious")
+        assert result["ml"]["confidence"] is None
+        assert result["ml"]["available"] is False
+        assert result["ml"]["is_phishing"] is None
+        assert result["final"]["threat_level"] == "indeterminate"
+
+    def test_invalid_prediction_never_becomes_a_safe_verdict(self):
+        class BrokenModel:
+            def predict_proba(self, inputs):
+                return [[float("nan"), float("nan")]]
+
+        result = run(scanner.perform_scan("https://example.com/", model=BrokenModel()))
+        assert result["ml"]["confidence"] is None
+        assert result["final"]["threat_level"] == "indeterminate"
 
     def test_domain_strips_www(self, offline):
         result = run(scanner.perform_scan("https://www.example.com/path"))
@@ -69,7 +80,7 @@ class TestScanShape:
 class TestDegradation:
     def test_a_hanging_feed_does_not_hang_the_scan(self, monkeypatch):
         """The budget exists so one slow dependency cannot hold a scan open."""
-        async def hangs(url):
+        async def hangs(url, sources):
             await asyncio.sleep(30)
 
         async def fast_dns(domain):
@@ -83,14 +94,14 @@ class TestDegradation:
 
         import time
         started = time.perf_counter()
-        result = run(scanner.perform_scan("https://slow.com/"))
+        result = run(scanner.perform_scan("https://example.com/", enrichment=("virustotal",)))
         elapsed = time.perf_counter() - started
 
         assert elapsed < 5, f"scan took {elapsed:.1f}s despite a 0.2s budget"
-        assert "error" in result["threat_intel"]
+        assert result["threat_intel"]["virustotal"]["error"].startswith("timed out")
 
     def test_a_raising_feed_does_not_fail_the_scan(self, monkeypatch):
-        async def explodes(url):
+        async def explodes(url, sources):
             raise RuntimeError("feed is down")
 
         async def fast_dns(domain):
@@ -101,20 +112,38 @@ class TestDegradation:
         monkeypatch.setattr(scanner, "get_whois_info",
                             lambda d: {"available": False, "domain_age_days": None})
 
-        result = run(scanner.perform_scan("https://broken.com/"))
-        assert result["final"]["threat_level"] in ("safe", "suspicious", "malicious")
+        result = run(scanner.perform_scan("https://example.com/", enrichment=("virustotal",)))
+        assert result["final"]["threat_level"] == "indeterminate"
 
-    def test_skip_network_avoids_all_lookups(self, monkeypatch):
+    def test_default_avoids_all_lookups(self, monkeypatch):
         called = []
 
-        async def should_not_run(url):
-            called.append("threat_intel")
+        async def async_lookup(*args):
+            called.append(args)
             return {}
 
-        monkeypatch.setattr(scanner, "run_threat_intel", should_not_run)
-        result = run(scanner.perform_scan("https://example.com/", skip_network=True))
+        monkeypatch.setattr(scanner, "run_threat_intel", async_lookup)
+        monkeypatch.setattr(scanner, "get_dns_records", async_lookup)
+        monkeypatch.setattr(scanner, "get_whois_info", lambda host: called.append(host))
+        result = run(scanner.perform_scan("https://example.com/"))
         assert called == []
         assert result["timings_ms"]["intel_ms"] == 0.0
+
+    @pytest.mark.parametrize("url", [
+        "http://localhost/page", "http://127.0.0.1/page", "https://example.com/page?key=demo",
+        "https://example.com/page#fragment", "https://user@example.com/page",
+    ])
+    def test_provider_is_not_called_for_ineligible_url(self, monkeypatch, url):
+        calls = []
+
+        async def fake_provider(target, sources):
+            calls.append((target, sources))
+            return {}
+
+        monkeypatch.setattr(scanner, "run_threat_intel", fake_provider)
+        result = run(scanner.perform_scan(url, enrichment=("virustotal",)))
+        assert calls == []
+        assert result["threat_intel"]["virustotal"]["error"] == "url_privacy_filter"
 
 
 class TestObfuscationIntegration:

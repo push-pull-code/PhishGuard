@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from ml.feature_extractor import FEATURE_NAMES, extract_features
+from ml import model_bundle as bundle
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEATURES_JSON = os.path.join(_ROOT, "ml", "features.json")
@@ -37,6 +38,22 @@ class TestFeatureOrderContract:
 
 
 class TestModelArtifact:
+    def test_modified_model_is_rejected_before_deserialization(self, tmp_path, monkeypatch):
+        features = tmp_path / "features.json"
+        with open(FEATURES_JSON, encoding="utf-8") as fh:
+            features.write_text(fh.read(), encoding="utf-8")
+        model_path = tmp_path / "model.pkl"
+        model_path.write_bytes(b"original")
+        bundle.write_model_manifest(model_path, features)
+        model_path.write_bytes(b"modified")
+
+        def unexpected_load(*args):
+            pytest.fail("Unverified model bytes reached the deserializer")
+
+        monkeypatch.setattr(bundle.joblib, "load", unexpected_load)
+        with pytest.raises(bundle.ModelBundleError, match="does not match its manifest"):
+            bundle.load_verified_model(model_path, features)
+
     def test_loads_from_a_clean_process(self, model_bundle):
         """Regression: `SubsampledClassifier` used to pickle as
         `__main__.SubsampledClassifier` because it was defined in `train.py`
@@ -98,8 +115,7 @@ class TestPredictiveSanity:
 
         async def score(url):
             result = await perform_scan(url, model=model_bundle[0],
-                                        feature_order=model_bundle[1],
-                                        skip_network=True)
+                                        feature_order=model_bundle[1])
             return result["final"]["score"]
 
         phishing = asyncio.run(score(
@@ -277,10 +293,10 @@ class TestOperatingThresholdSelection:
         sweep = self._sweep([(0.60, 0.79, 0.03), (0.95, 0.20, 0.0001)])
         assert select_operating_threshold(sweep, max_fpr=0.05) == 0.60
 
-    def test_falls_back_to_the_default_when_nothing_clears(self):
+    def test_uses_lowest_validation_fpr_when_nothing_clears(self):
         from ml.train import select_operating_threshold
         sweep = self._sweep([(0.50, 0.80, 0.40), (0.90, 0.30, 0.20)])
-        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.5
+        assert select_operating_threshold(sweep, max_fpr=0.05) == 0.9
 
     def test_boundary_is_inclusive(self):
         """<= the ceiling, not <. A model sitting exactly on the requirement

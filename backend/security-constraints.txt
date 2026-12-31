@@ -1,0 +1,10 @@
+# Minimum fixes identified by the dependency audit. These constraints also
+# apply when the dependencies are installed transitively.
+anyio>=4.14.2
+certifi>=2026.10.18
+filelock>=4.3.0
+Jinja2>=3.1.6
+# Pillow 13 still has GHSA-rr9w-vmjp-9cg9, which has no published fix.
+Pillow>=13.0.0
+starlette>=1.3.1
+urllib3>=2.8.0
